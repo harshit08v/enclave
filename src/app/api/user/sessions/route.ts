@@ -1,10 +1,12 @@
 import { NextResponse } from 'next/server';
 import { authenticateServerRequest } from '@/lib/serverAuth';
 import { getAccountAdminStoreAdapter } from '@/lib/serverAccountAdminAdapter';
+import { checkUserSessionsListRateLimit, checkUserSessionRevokeRateLimit } from '@/lib/authRateLimiter';
 
 /**
  * GET /api/user/sessions
  * Returns authoritative list of active sessions for authenticated user.
+ * Protected by multi-dimensional rate limiting (User UID + IP).
  * Strictly sanitizes sensitive token hashes and secrets before response.
  */
 export async function GET(request: Request) {
@@ -12,6 +14,11 @@ export async function GET(request: Request) {
     const auth = await authenticateServerRequest(request);
     if (!auth.authenticated || !auth.uid) {
       return NextResponse.json({ error: auth.error || 'Authentication required.' }, { status: 401 });
+    }
+
+    const rateCheck = await checkUserSessionsListRateLimit(request, auth.uid);
+    if (!rateCheck.allowed && rateCheck.response) {
+      return rateCheck.response;
     }
 
     const adapter = getAccountAdminStoreAdapter();
@@ -35,12 +42,18 @@ export async function GET(request: Request) {
 /**
  * POST /api/user/sessions/revoke
  * Revokes a specific session or all other sessions.
+ * Protected by multi-dimensional rate limiting (User UID + IP).
  */
 export async function POST(request: Request) {
   try {
     const auth = await authenticateServerRequest(request);
     if (!auth.authenticated || !auth.uid) {
       return NextResponse.json({ error: auth.error || 'Authentication required.' }, { status: 401 });
+    }
+
+    const rateCheck = await checkUserSessionRevokeRateLimit(request, auth.uid);
+    if (!rateCheck.allowed && rateCheck.response) {
+      return rateCheck.response;
     }
 
     const body = await request.json().catch(() => null);

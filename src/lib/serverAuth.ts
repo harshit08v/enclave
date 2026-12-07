@@ -9,8 +9,7 @@ import * as jose from 'jose';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { getAccountAdminStoreAdapter, UserSessionRecord } from './serverAccountAdminAdapter';
 import { getTrustedClientIp } from './serverRoomStore';
-
-const PROJECT_ID = process.env.FIREBASE_PROJECT_ID || process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || 'enclave-1cd2f';
+import { resolveServerFirebaseProjectId } from './envConfig';
 
 // Cached JWKS remote keyset for Google Firebase Token Verification (Web Crypto compatible)
 let googleJwks: ReturnType<typeof jose.createRemoteJWKSet> | null = null;
@@ -68,6 +67,8 @@ export async function verifyFirebaseIdToken(token: string): Promise<{
     return { success: false, error: 'Missing or empty authentication token.' };
   }
 
+  const projectId = resolveServerFirebaseProjectId();
+
   // Test mode bypass for deterministic automated testing
   if (process.env.NODE_ENV === 'test' && token.startsWith('test_firebase_token_')) {
     const parts = token.split('_');
@@ -81,8 +82,8 @@ export async function verifyFirebaseIdToken(token: string): Promise<{
         email,
         email_verified: isVerified,
         auth_time: Math.floor(Date.now() / 1000),
-        iss: `https://securetoken.google.com/${PROJECT_ID}`,
-        aud: PROJECT_ID,
+        iss: `https://securetoken.google.com/${projectId}`,
+        aud: projectId,
         sub: uid,
         iat: Math.floor(Date.now() / 1000),
         exp: Math.floor(Date.now() / 1000) + 3600,
@@ -97,8 +98,8 @@ export async function verifyFirebaseIdToken(token: string): Promise<{
   try {
     const jwks = getGoogleJwks();
     const { payload } = await jose.jwtVerify(token.trim(), jwks, {
-      issuer: `https://securetoken.google.com/${PROJECT_ID}`,
-      audience: PROJECT_ID
+      issuer: `https://securetoken.google.com/${projectId}`,
+      audience: projectId
     });
 
     const uid = (payload.sub || payload.user_id) as string;

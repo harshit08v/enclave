@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { verifyFirebaseIdToken, extractBearerToken } from '@/lib/serverAuth';
 import { getAccountAdminStoreAdapter } from '@/lib/serverAccountAdminAdapter';
 import { recordAuditEventAsync } from '@/lib/serverAuditStore';
-import { getTrustedClientIp, checkRateLimitAsync } from '@/lib/serverRoomStore';
+import { extractTrustedClientIp } from '@/lib/trustedClientIp';
+import { checkGoogleAuthRateLimit } from '@/lib/authRateLimiter';
 import type { ServerUserRecord } from '@/lib/serverUserStore';
 
 export const runtime = 'nodejs';
@@ -13,17 +14,13 @@ export const dynamic = 'force-dynamic';
  * Authoritatively verifies a Google Firebase ID token and registers/synchronizes
  * the Google user in the server account store so they are fully tracked and visible
  * in the admin panel and across all system operations.
+ * Protected by multi-dimensional Redis-backed rate limiting (UID + IP).
  */
 export async function POST(request: Request) {
-  const clientIp = getTrustedClientIp(request);
-  const rateKey = `google_auth_${clientIp}`;
-
-  const rateCheck = await checkRateLimitAsync(rateKey);
-  if (!rateCheck.allowed) {
-    return NextResponse.json(
-      { error: 'Too many authentication requests. Please try again shortly.' },
-      { status: 429 }
-    );
+  // Initial IP rate check before token verification
+  const initialRateCheck = await checkGoogleAuthRateLimit(request);
+  if (!initialRateCheck.allowed && initialRateCheck.response) {
+    return initialRateCheck.response;
   }
 
   try {
@@ -58,6 +55,14 @@ export async function POST(request: Request) {
     const decoded = verifyResult.decoded;
     const uid = decoded.uid;
     const email = (decoded.email || '').trim().toLowerCase();
+
+    // Secondary rate check bound to authenticated UID
+    const uidRateCheck = await checkGoogleAuthRateLimit(request, uid);
+    if (!uidRateCheck.allowed && uidRateCheck.response) {
+      return uidRateCheck.response;
+    }
+
+    const clientIp = extractTrustedClientIp(request).ip;
 
     if (!email) {
       return NextResponse.json(

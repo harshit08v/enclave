@@ -650,11 +650,13 @@ export async function runRoomAdapterTests() {
   // 10. Production configuration with missing Redis credentials fails closed
   console.log('Test 10: Production Fail-Closed Safety Check');
   const origEnv = process.env.NODE_ENV;
+  const origVercelEnv = process.env.VERCEL_ENV;
   const origUrl = process.env.ENCLAVE_REDIS_REST_URL;
   const origToken = process.env.ENCLAVE_REDIS_REST_TOKEN;
 
   try {
     process.env.NODE_ENV = 'production';
+    process.env.VERCEL_ENV = 'production';
     delete process.env.ENCLAVE_REDIS_REST_URL;
     delete process.env.ENCLAVE_REDIS_REST_TOKEN;
     setRoomStoreAdapter(null);
@@ -663,11 +665,13 @@ export async function runRoomAdapterTests() {
       () => {
         getRoomStoreAdapter();
       },
-      /PRODUCTION CRITICAL.*distributed Redis storage/i
+      /ENV_BOUNDARY_ERROR.*distributed Redis credentials|PRODUCTION CRITICAL.*distributed Redis storage/i
     );
     console.log('  ✔ Production without Redis credentials correctly FAILS CLOSED');
   } finally {
     process.env.NODE_ENV = origEnv;
+    if (origVercelEnv !== undefined) process.env.VERCEL_ENV = origVercelEnv;
+    else delete process.env.VERCEL_ENV;
     if (origUrl) process.env.ENCLAVE_REDIS_REST_URL = origUrl;
     if (origToken) process.env.ENCLAVE_REDIS_REST_TOKEN = origToken;
     setRoomStoreAdapter(null);

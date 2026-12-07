@@ -20,6 +20,7 @@
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { RedisFetchTransport } from './serverRoomAdapter';
+import { resolveRedisConfig, tryResolveRedisConfig } from './envConfig';
 import type { PlatformSettings } from './serverSettingsStore';
 import type { IpBlockRecord, SecurityIncident } from './serverSecurityStore';
 import type { AuditEvent } from './serverAuditStore';
@@ -474,12 +475,28 @@ export class DistributedAccountAdminStoreAdapter implements IAccountAdminStoreAd
   ) {
     if (typeof redisUrlOrOptions === 'object' && redisUrlOrOptions !== null) {
       const opts = redisUrlOrOptions as any;
-      this.redisUrl = (opts.url || opts.redisUrl || process.env.ENCLAVE_REDIS_REST_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/$/, '');
-      this.redisToken = opts.token || opts.redisToken || process.env.ENCLAVE_REDIS_REST_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+      const explicitUrl = opts.url ?? opts.redisUrl;
+      const explicitToken = opts.token ?? opts.redisToken;
+      const resolved = resolveRedisConfig(
+        explicitUrl !== undefined || explicitToken !== undefined
+          ? { redisUrl: explicitUrl, redisToken: explicitToken }
+          : undefined
+      );
+      this.redisUrl = resolved.url;
+      this.redisToken = resolved.token;
       this.customFetch = opts.transport || opts.customFetch;
+    } else if (redisUrlOrOptions !== undefined || redisToken !== undefined) {
+      const resolved = resolveRedisConfig({
+        redisUrl: typeof redisUrlOrOptions === 'string' ? redisUrlOrOptions : undefined,
+        redisToken
+      });
+      this.redisUrl = resolved.url;
+      this.redisToken = resolved.token;
+      this.customFetch = customFetch;
     } else {
-      this.redisUrl = (redisUrlOrOptions || process.env.ENCLAVE_REDIS_REST_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/$/, '');
-      this.redisToken = redisToken || process.env.ENCLAVE_REDIS_REST_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+      const resolved = resolveRedisConfig();
+      this.redisUrl = resolved.url;
+      this.redisToken = resolved.token;
       this.customFetch = customFetch;
     }
   }
@@ -1114,22 +1131,14 @@ export function getAccountAdminStoreAdapter(): IAccountAdminStoreAdapter {
     return activeAccountAdminAdapter;
   }
 
-  const isProduction = process.env.NODE_ENV === 'production';
-  const redisUrl = process.env.ENCLAVE_REDIS_REST_URL || process.env.UPSTASH_REDIS_REST_URL;
-  const redisToken = process.env.ENCLAVE_REDIS_REST_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+  const resolvedRedis = tryResolveRedisConfig();
 
-  if (redisUrl && redisToken) {
-    activeAccountAdminAdapter = new DistributedAccountAdminStoreAdapter(redisUrl, redisToken);
-    return activeAccountAdminAdapter;
-  }
-
-  if (isProduction) {
-    // FAIL CLOSED: Never silently use InMemory store across multiple production serverless instances
-    throw new Error(
-      '[ENCLAVE PRODUCTION CRITICAL] Production deployment requires distributed Redis storage for accounts, sessions, and security state. ' +
-      'Missing ENCLAVE_REDIS_REST_URL or ENCLAVE_REDIS_REST_TOKEN. ' +
-      'Refusing silent in-memory fallback to prevent cross-instance isolation and security bypass vulnerabilities.'
+  if (resolvedRedis) {
+    activeAccountAdminAdapter = new DistributedAccountAdminStoreAdapter(
+      resolvedRedis.url,
+      resolvedRedis.token
     );
+    return activeAccountAdminAdapter;
   }
 
   // Development / Test single-process default: bind to shared global Maps

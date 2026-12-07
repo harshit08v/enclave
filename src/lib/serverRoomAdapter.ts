@@ -12,6 +12,7 @@
 
 import type { RoomMeta, WirePacket, WrappedSecretBundle, RoomLifecycleState } from '@/packages/protocol';
 import { timingSafeEqual } from '@/packages/crypto';
+import { resolveRedisConfig, tryResolveRedisConfig } from './envConfig';
 
 export interface EncryptedMediaRecord {
   mediaId: string;
@@ -583,8 +584,13 @@ export class DistributedRoomStoreAdapter implements IRoomStoreAdapter {
   private readonly customFetch?: RedisFetchTransport;
 
   constructor(redisUrl?: string, redisToken?: string, customFetch?: RedisFetchTransport) {
-    this.redisUrl = (redisUrl || process.env.ENCLAVE_REDIS_REST_URL || process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/$/, '');
-    this.redisToken = redisToken || process.env.ENCLAVE_REDIS_REST_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
+    const resolved = resolveRedisConfig(
+      redisUrl !== undefined || redisToken !== undefined
+        ? { redisUrl, redisToken }
+        : undefined
+    );
+    this.redisUrl = resolved.url;
+    this.redisToken = resolved.token;
     this.customFetch = customFetch;
   }
 
@@ -1495,22 +1501,14 @@ export function getRoomStoreAdapter(): IRoomStoreAdapter {
     return activeAdapterInstance;
   }
 
-  const isProduction = process.env.NODE_ENV === 'production';
-  const redisUrl = process.env.ENCLAVE_REDIS_REST_URL || process.env.UPSTASH_REDIS_REST_URL;
-  const redisToken = process.env.ENCLAVE_REDIS_REST_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+  const resolvedRedis = tryResolveRedisConfig();
 
-  if (redisUrl && redisToken) {
-    activeAdapterInstance = new DistributedRoomStoreAdapter(redisUrl, redisToken);
-    return activeAdapterInstance;
-  }
-
-  if (isProduction) {
-    // FAIL CLOSED: Never silently use InMemory store across multiple production serverless instances
-    throw new Error(
-      '[ENCLAVE PRODUCTION CRITICAL] Production deployment requires distributed Redis storage. ' +
-      'Missing ENCLAVE_REDIS_REST_URL or ENCLAVE_REDIS_REST_TOKEN. ' +
-      'Refusing silent in-memory fallback to prevent cross-instance room isolation vulnerabilities.'
+  if (resolvedRedis) {
+    activeAdapterInstance = new DistributedRoomStoreAdapter(
+      resolvedRedis.url,
+      resolvedRedis.token
     );
+    return activeAdapterInstance;
   }
 
   // Development / Test single-process default: bind to shared global Maps

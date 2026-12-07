@@ -740,10 +740,12 @@ export async function runPhase53AdversarialTests() {
 
     // Verify getRoomStoreAdapter fails closed in production when Redis config is missing
     const originalEnv = process.env.NODE_ENV;
+    const origVercelEnv = process.env.VERCEL_ENV;
     const origUrl = process.env.ENCLAVE_REDIS_REST_URL;
     const origToken = process.env.ENCLAVE_REDIS_REST_TOKEN;
     try {
       process.env.NODE_ENV = 'production';
+      process.env.VERCEL_ENV = 'production';
       delete process.env.ENCLAVE_REDIS_REST_URL;
       delete process.env.UPSTASH_REDIS_REST_URL;
       delete process.env.ENCLAVE_REDIS_REST_TOKEN;
@@ -755,11 +757,13 @@ export async function runPhase53AdversarialTests() {
         () => {
           getRoomStoreAdapter();
         },
-        /\[ENCLAVE PRODUCTION CRITICAL\] Production deployment requires distributed Redis storage\./,
+        /\[ENV_BOUNDARY_ERROR\] Production deployment requires valid distributed Redis credentials\.|\[ENCLAVE PRODUCTION CRITICAL\] Production deployment requires distributed Redis storage\./,
         'Production mode without Redis must throw fatal error and never fall back to in-memory'
       );
     } finally {
       process.env.NODE_ENV = originalEnv;
+      if (origVercelEnv !== undefined) process.env.VERCEL_ENV = origVercelEnv;
+      else delete process.env.VERCEL_ENV;
       if (origUrl) process.env.ENCLAVE_REDIS_REST_URL = origUrl;
       if (origToken) process.env.ENCLAVE_REDIS_REST_TOKEN = origToken;
       setRoomStoreAdapter(new InMemoryRoomStoreAdapter());

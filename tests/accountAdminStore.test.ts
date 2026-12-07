@@ -468,12 +468,14 @@ export async function runAccountAdminStoreTests() {
   // Test 10: Production Fail-Closed Behavior
   console.log('Test 10: Production Configuration Missing Credentials FAILS CLOSED');
   const prevEnv = process.env.NODE_ENV;
+  const prevVercelEnv = process.env.VERCEL_ENV;
   const prevUrl = process.env.ENCLAVE_REDIS_REST_URL;
   const prevToken = process.env.ENCLAVE_REDIS_REST_TOKEN;
 
   try {
     setAccountAdminStoreAdapter(null as unknown as IAccountAdminStoreAdapter);
     process.env.NODE_ENV = 'production';
+    process.env.VERCEL_ENV = 'production';
     delete process.env.ENCLAVE_REDIS_REST_URL;
     delete process.env.ENCLAVE_REDIS_REST_TOKEN;
 
@@ -481,11 +483,13 @@ export async function runAccountAdminStoreTests() {
       () => {
         getAccountAdminStoreAdapter();
       },
-      /ENCLAVE PRODUCTION CRITICAL/
+      /ENV_BOUNDARY_ERROR.*distributed Redis credentials|ENCLAVE PRODUCTION CRITICAL/i
     );
     console.log('  ✔ Production without Redis credentials correctly throws fatal exception');
   } finally {
     process.env.NODE_ENV = prevEnv;
+    if (prevVercelEnv !== undefined) process.env.VERCEL_ENV = prevVercelEnv;
+    else delete process.env.VERCEL_ENV;
     if (prevUrl) process.env.ENCLAVE_REDIS_REST_URL = prevUrl;
     if (prevToken) process.env.ENCLAVE_REDIS_REST_TOKEN = prevToken;
     // Restore default memory adapter for other tests

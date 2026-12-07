@@ -406,28 +406,43 @@ export async function runPhase6AdversarialTests() {
   console.log('[VECTOR 14] Redis failure fails closed');
   {
     const prevEnv = process.env.NODE_ENV;
-    process.env.NODE_ENV = 'production';
-    const brokenAdapter = new DistributedRoomStoreAdapter(
-      'https://invalid-nonexistent-redis-domain.upstash.io',
-      'invalid_token',
-      async () => {
-        throw new Error('Simulated Redis network partition');
-      }
-    );
-    await assert.rejects(
-      async () => {
-        await brokenAdapter.createRoom({
-          id: 'room_fail_closed',
-          salt: 'salt',
-          authCommitment: 'auth',
-          wrappedSecretBundle: { iv: 'iv', wrappedKey: 'k' },
-          state: 'WAITING',
-          createdAt: Date.now()
-        });
-      },
-      'Production mode must throw on Redis failure and refuse in-memory fallback'
-    );
-    process.env.NODE_ENV = prevEnv;
+    const prevVercelEnv = process.env.VERCEL_ENV;
+    const prevUrl = process.env.ENCLAVE_REDIS_REST_URL;
+    const prevToken = process.env.ENCLAVE_REDIS_REST_TOKEN;
+    try {
+      process.env.NODE_ENV = 'production';
+      process.env.VERCEL_ENV = 'production';
+      process.env.ENCLAVE_REDIS_REST_URL = 'https://invalid-nonexistent-redis-domain.upstash.io';
+      process.env.ENCLAVE_REDIS_REST_TOKEN = 'invalid_token';
+      const brokenAdapter = new DistributedRoomStoreAdapter(
+        'https://invalid-nonexistent-redis-domain.upstash.io',
+        'invalid_token',
+        async () => {
+          throw new Error('Simulated Redis network partition');
+        }
+      );
+      await assert.rejects(
+        async () => {
+          await brokenAdapter.createRoom({
+            id: 'room_fail_closed',
+            salt: 'salt',
+            authCommitment: 'auth',
+            wrappedSecretBundle: { iv: 'iv', wrappedKey: 'k' },
+            state: 'WAITING',
+            createdAt: Date.now()
+          });
+        },
+        'Production mode must throw on Redis failure and refuse in-memory fallback'
+      );
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+      if (prevVercelEnv !== undefined) process.env.VERCEL_ENV = prevVercelEnv;
+      else delete process.env.VERCEL_ENV;
+      if (prevUrl !== undefined) process.env.ENCLAVE_REDIS_REST_URL = prevUrl;
+      else delete process.env.ENCLAVE_REDIS_REST_URL;
+      if (prevToken !== undefined) process.env.ENCLAVE_REDIS_REST_TOKEN = prevToken;
+      else delete process.env.ENCLAVE_REDIS_REST_TOKEN;
+    }
     console.log('  ✔ Production mode refuses silent in-memory fallback on Redis failure');
   }
 

@@ -25,6 +25,11 @@ import { runPhase52StagingSafetyTests } from './phase52StagingSafety.test.ts';
 import { runPhase53AdversarialTests } from './phase53Adversarial.test.ts';
 import { runPhase6AdversarialTests } from './phase6AdversarialAllVectors.test.ts';
 import { runPhase61LinkAccessSecurityRegression } from './phase61LinkAccessSecurityRegression.test.ts';
+import { runTrustedClientIpTests } from './trustedClientIp.test.ts';
+import { runRateLimitEngineTests } from './rateLimitEngine.test.ts';
+import { runAuthRateLimiterTests } from './authRateLimiter.test.ts';
+import { runPhase724RemediationTests } from './phase724Remediation.test.ts';
+import { runEnvBoundaryTests } from './envBoundary.test.ts';
 
 async function main() {
   console.log('====================================================');
@@ -54,8 +59,13 @@ async function main() {
     await runPhase53AdversarialTests();
     await runPhase6AdversarialTests();
     await runPhase61LinkAccessSecurityRegression();
+    await runTrustedClientIpTests();
+    await runRateLimitEngineTests();
+    await runAuthRateLimiterTests();
+    await runPhase724RemediationTests();
+    await runEnvBoundaryTests();
     console.log('====================================================');
-    console.log('  ALL 22 TEST SUITES EXECUTED WITH 100% PASS RATE   ');
+    console.log('  ALL 27 TEST SUITES EXECUTED WITH 100% PASS RATE   ');
     console.log('====================================================');
     process.exit(0);
   } catch (err) {

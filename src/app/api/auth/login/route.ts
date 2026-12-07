@@ -1,42 +1,36 @@
 import { NextResponse } from 'next/server';
 import { authenticateServerUserAsync } from '@/lib/serverUserStore';
-import { getTrustedClientIp, checkRateLimitAsync, recordFailedAttemptAsync } from '@/lib/serverRoomStore';
+import { extractTrustedClientIp } from '@/lib/trustedClientIp';
+import { checkLoginRateLimit } from '@/lib/authRateLimiter';
 
 export const runtime = 'nodejs';
 
 /**
  * POST /api/auth/login
  * Authoritative server-side password authentication.
+ * Protected by multi-dimensional Redis-backed rate limiting (Account + IP).
  * Rejects unverified accounts with HTTP 403 and requiresVerification: true.
  */
 export async function POST(request: Request) {
-  const clientIp = getTrustedClientIp(request);
-  const rateKey = `login_${clientIp}`;
-
-  const rateCheck = await checkRateLimitAsync(rateKey);
-  if (!rateCheck.allowed) {
-    return NextResponse.json(
-      { error: `Too many login attempts. Please wait ${rateCheck.retryAfter} seconds.` },
-      {
-        status: 429,
-        headers: { 'Retry-After': String(rateCheck.retryAfter || 300) }
-      }
-    );
-  }
-
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const { email, password } = body || {};
 
+    // 1. Multi-Dimensional Rate Limit Check (Account + IP)
+    const rateCheck = await checkLoginRateLimit(request, typeof email === 'string' ? email : undefined);
+    if (!rateCheck.allowed && rateCheck.response) {
+      return rateCheck.response;
+    }
+
     if (!email || typeof email !== 'string' || !email.includes('@')) {
-      await recordFailedAttemptAsync(rateKey);
       return NextResponse.json({ error: 'A valid email address is required.' }, { status: 400 });
     }
 
     if (!password || typeof password !== 'string') {
-      await recordFailedAttemptAsync(rateKey);
       return NextResponse.json({ error: 'Password is required.' }, { status: 400 });
     }
+
+    const clientIp = extractTrustedClientIp(request).ip;
 
     const authResult = await authenticateServerUserAsync({
       email: email.trim(),
@@ -59,7 +53,6 @@ export async function POST(request: Request) {
       }
 
       // Invalid credentials
-      await recordFailedAttemptAsync(rateKey);
       return NextResponse.json(
         { error: authResult.error || 'Invalid email address or password.' },
         { status: 401 }

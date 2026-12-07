@@ -9,7 +9,12 @@ import {
   renderPasswordResetEmail,
   getAppBaseUrl
 } from '@/lib/serverEmail';
-import { getTrustedClientIp, checkRateLimitAsync, recordFailedAttemptAsync } from '@/lib/serverRoomStore';
+import { extractTrustedClientIp } from '@/lib/trustedClientIp';
+import {
+  checkPasswordResetRequestRateLimit,
+  checkPasswordResetVerifyRateLimit,
+  checkPasswordResetSubmitRateLimit
+} from '@/lib/authRateLimiter';
 
 export const runtime = 'nodejs';
 
@@ -19,33 +24,26 @@ export const runtime = 'nodejs';
  * - action: 'request' -> Initiates password reset & dispatches Brevo transactional email
  * - action: 'verify'  -> Validates token without consuming it
  * - action: 'reset'   -> Atomically updates password and invalidates single-use token
+ * Protected by multi-dimensional Redis-backed rate limiting.
  */
 export async function POST(request: Request) {
-  const clientIp = getTrustedClientIp(request);
-  const ipRateKey = `reset_ip_${clientIp}`;
-
-  const rateCheck = await checkRateLimitAsync(ipRateKey);
-  if (!rateCheck.allowed) {
-    return NextResponse.json(
-      {
-        error: `Too many password reset requests. Please wait ${rateCheck.retryAfter} seconds.`,
-        retryAfter: rateCheck.retryAfter
-      },
-      {
-        status: 429,
-        headers: { 'Retry-After': String(rateCheck.retryAfter || 300) }
-      }
-    );
-  }
-
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const { action, email, token, newPassword } = body || {};
+
+    const clientIp = extractTrustedClientIp(request).ip;
 
     // 1. ACTION: REQUEST RESET
     if (action === 'request') {
+      const rateCheck = await checkPasswordResetRequestRateLimit(
+        request,
+        typeof email === 'string' ? email : undefined
+      );
+      if (!rateCheck.allowed && rateCheck.response) {
+        return rateCheck.response;
+      }
+
       if (!email || typeof email !== 'string' || !email.includes('@')) {
-        await recordFailedAttemptAsync(ipRateKey);
         return NextResponse.json({
           success: true,
           message: 'If an account exists with this email address, a password reset link has been dispatched to your inbox.',
@@ -75,7 +73,8 @@ export async function POST(request: Request) {
         const { html, text } = renderPasswordResetEmail({
           recipientName: resetReq.user.displayName,
           resetUrl,
-          expiresInMinutes: 20
+          expiresInMinutes: 20,
+          baseUrl
         });
 
         const emailResult = await sendBrevoEmail({
@@ -107,6 +106,11 @@ export async function POST(request: Request) {
 
     // 2. ACTION: VERIFY TOKEN
     if (action === 'verify') {
+      const rateCheck = await checkPasswordResetVerifyRateLimit(request);
+      if (!rateCheck.allowed && rateCheck.response) {
+        return rateCheck.response;
+      }
+
       if (!token || typeof token !== 'string') {
         return NextResponse.json({ valid: false, error: 'Verification token is required.' }, { status: 400 });
       }
@@ -125,6 +129,14 @@ export async function POST(request: Request) {
 
     // 3. ACTION: RESET PASSWORD
     if (action === 'reset') {
+      const rateCheck = await checkPasswordResetSubmitRateLimit(
+        request,
+        typeof token === 'string' ? token : undefined
+      );
+      if (!rateCheck.allowed && rateCheck.response) {
+        return rateCheck.response;
+      }
+
       if (!token || typeof token !== 'string') {
         return NextResponse.json({ error: 'Reset token is required.' }, { status: 400 });
       }
@@ -143,7 +155,6 @@ export async function POST(request: Request) {
       });
 
       if (!compResult.success) {
-        await recordFailedAttemptAsync(ipRateKey);
         return NextResponse.json({ error: compResult.error }, { status: 400 });
       }
 

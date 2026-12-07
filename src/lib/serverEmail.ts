@@ -4,6 +4,8 @@
  * Never exposes BREVO_API_KEY to the client bundle.
  */
 
+import { resolveAppBaseUrl, resolveEmailDeliveryConfig } from './envConfig';
+
 export interface BrevoEmailPayload {
   to: { email: string; name?: string }[];
   subject: string;
@@ -20,62 +22,57 @@ export interface BrevoSendResult {
 }
 
 /**
- * Checks if Brevo is configured with valid environment variables.
+ * Checks if Brevo is configured with valid isolated environment variables.
  */
 export function isBrevoConfigured(): boolean {
-  return Boolean(process.env.BREVO_API_KEY && process.env.BREVO_API_KEY.trim().length > 10);
+  return resolveEmailDeliveryConfig().enabled;
 }
 
 /**
  * Retrieves the application base URL for generating verification links.
- * Priority: APP_BASE_URL -> NEXT_PUBLIC_APP_URL -> VERCEL_URL -> localhost fallback.
+ * Enforces Preview/Production boundary via resolveAppBaseUrl().
  */
 export function getAppBaseUrl(req?: Request): string {
-  const configured = process.env.APP_URL || process.env.APP_BASE_URL || process.env.NEXT_PUBLIC_APP_URL;
-  if (configured && configured.trim().length > 0) {
-    return configured.trim().replace(/\/+$/, '');
-  }
-
-  if (process.env.VERCEL_URL) {
-    return `https://${process.env.VERCEL_URL.trim().replace(/\/+$/, '')}`;
-  }
-
-  if (req) {
-    try {
-      const url = new URL(req.url);
-      return `${url.protocol}//${url.host}`;
-    } catch {
-      // ignore
-    }
-  }
-
-  return 'http://localhost:3000';
+  return resolveAppBaseUrl(req);
 }
 
 /**
- * Gets verified sender details from environment or default configuration.
+ * Gets verified sender details from environment configuration.
  */
 export function getBrevoSender(): { email: string; name: string } {
-  const email = process.env.BREVO_SENDER_EMAIL || 'enclave.support.legal@gmail.com';
-  const name = process.env.BREVO_SENDER_NAME || 'enclave.verify';
-  return { email: email.trim(), name: name.trim() };
+  const cfg = resolveEmailDeliveryConfig();
+  return { email: cfg.senderEmail, name: cfg.senderName };
 }
 
 /**
  * Sends a transactional email using Brevo's REST API (v3/smtp/email).
- * Never silently fakes successful delivery when Brevo is unconfigured or fails.
+ * In Preview, refuses Production Brevo credentials and fails safely if staging email is unconfigured.
  */
 export async function sendBrevoEmail(payload: BrevoEmailPayload): Promise<BrevoSendResult> {
-  const apiKey = process.env.BREVO_API_KEY;
+  const emailCfg = resolveEmailDeliveryConfig();
 
-  if (!apiKey || apiKey.trim().length === 0) {
+  if (!emailCfg.enabled || !emailCfg.apiKey) {
     return {
       success: false,
-      error: 'Brevo email service is not configured. Set BREVO_API_KEY in .env.local.'
+      error:
+        emailCfg.disabledReason ||
+        'Brevo email service is not configured. Set BREVO_API_KEY in environment.'
     };
   }
 
-  const sender = getBrevoSender();
+  if (emailCfg.env === 'preview') {
+    const allowlist = new Set((emailCfg.allowedRecipients || []).map((email) => email.trim().toLowerCase()));
+    const recipients = payload.to.map((recipient) => (recipient.email || '').trim().toLowerCase());
+    if (recipients.length === 0 || recipients.some((email) => !email || !allowlist.has(email))) {
+      return {
+        success: false,
+        error: '[ENV_BOUNDARY_ERROR] Preview email dispatch rejected: every recipient must exactly match the staging allowlist.'
+      };
+    }
+  }
+
+  const apiKey = emailCfg.apiKey;
+  const sender = { email: emailCfg.senderEmail, name: emailCfg.senderName };
 
   const body = {
     sender,

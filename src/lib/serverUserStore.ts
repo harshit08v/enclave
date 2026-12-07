@@ -252,6 +252,27 @@ export async function verifyUserPassword(
 }
 
 /**
+ * SEC-723-01: Fixed, non-user-controlled test-independent constant values for dummy Argon2id verification.
+ * Parameterized identically to production: m=65536 (64 MB), t=3 iterations, p=1 parallelism, 32-byte output.
+ */
+export const DUMMY_ARGON2ID_PASSWORD = 'ENCLAVE_DUMMY_TIMING_EQUALIZATION_PASS_2026';
+export const DUMMY_ARGON2ID_HASH =
+  '$argon2id$v=19$m=65536,t=3,p=1$ZnRkCqqucCz9YkQDveyXbQ==$de83242c9e641b4d4200df90894f4c78f9a7052f56a32b7785b938c4e883e468';
+
+/**
+ * Performs dummy Argon2id password verification to equalize timing side-channels
+ * when an authentication attempt targets a non-existent account or an account without a password.
+ * Uses exact production parameters: m=65536 (64 MB), t=3 iterations, p=1 parallelism.
+ */
+export async function verifyDummyPasswordAsync(): Promise<void> {
+  try {
+    await verifyUserPassword(DUMMY_ARGON2ID_PASSWORD, DUMMY_ARGON2ID_HASH);
+  } catch {
+    // Suppress internal exceptions to ensure non-blocking fallback
+  }
+}
+
+/**
  * Generates a high-entropy, random verification token (64 hex characters / 256 bits).
  */
 export function generateVerificationToken(): string {
@@ -649,6 +670,10 @@ export async function authenticateServerUserAsync(params: {
   const user = await adapter.getUserByEmail(normalizedEmail);
 
   if (!user) {
+    // SEC-723-01: Login timing equalization
+    // Execute dummy Argon2id verification with exact production parameters (m=65536, t=3, p=1)
+    // using fixed, non-user-controlled test-independent values to neutralize side-channel timing discrepancy.
+    await verifyDummyPasswordAsync();
     await recordSecurityIncidentAsync({
       type: 'INVALID_AUTH_ATTEMPT',
       ip: params.ip,
@@ -695,6 +720,11 @@ export async function authenticateServerUserAsync(params: {
         console.warn('[ENCLAVE AUTH] Could not rehash legacy password to Argon2id:', err);
       }
     }
+  } else if (user.isVerified) {
+    // Verified account exists without a password (e.g. Google OAuth account)
+    // Perform dummy Argon2id verification to preserve timing uniformity before rejecting
+    await verifyDummyPasswordAsync();
+    return { success: false, error: 'Invalid email address or password.' };
   }
 
   const { passwordHash, verificationTokenHash, ...sanitized } = user;

@@ -9,7 +9,12 @@ import {
   renderVerificationEmail,
   getAppBaseUrl
 } from '@/lib/serverEmail';
-import { getTrustedClientIp, checkRateLimitAsync } from '@/lib/serverRoomStore';
+import { extractTrustedClientIp } from '@/lib/trustedClientIp';
+import {
+  checkEmailVerifySubmitRateLimit,
+  checkEmailVerifyResendRateLimit,
+  checkEmailVerifyPollRateLimit
+} from '@/lib/authRateLimiter';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -18,8 +23,14 @@ export const dynamic = 'force-dynamic';
  * GET /api/auth/verify-email
  * Checks real-time verification status for an email or user ID.
  * Used by web clients to auto-detect when a user completes verification on mobile.
+ * Protected by IP-level polling rate limiter.
  */
 export async function GET(request: Request) {
+  const rateCheck = await checkEmailVerifyPollRateLimit(request);
+  if (!rateCheck.allowed && rateCheck.response) {
+    return rateCheck.response;
+  }
+
   const { searchParams } = new URL(request.url);
   const identifier = searchParams.get('email') || searchParams.get('id');
 
@@ -45,17 +56,25 @@ export async function GET(request: Request) {
 /**
  * POST /api/auth/verify-email
  * Action: 'verify' (submits token explicitly) OR 'resend' (requests fresh email).
- * Protects against security scanners by requiring explicit POST rather than GET trigger.
+ * Protects against brute-force token enumeration and email resend flooding via multi-dimensional rate limiting.
  */
 export async function POST(request: Request) {
-  const clientIp = getTrustedClientIp(request);
-
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const { action, token, email } = body || {};
+
+    const clientIp = extractTrustedClientIp(request).ip;
 
     // 1. Submit Verification Token
     if (action === 'verify') {
+      const rateCheck = await checkEmailVerifySubmitRateLimit(
+        request,
+        typeof email === 'string' ? email : undefined
+      );
+      if (!rateCheck.allowed && rateCheck.response) {
+        return rateCheck.response;
+      }
+
       if (!token || typeof token !== 'string') {
         return NextResponse.json({ error: 'Verification token is required.' }, { status: 400 });
       }
@@ -83,14 +102,9 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'Valid email address is required.' }, { status: 400 });
       }
 
-      // Rate limit resend per client IP
-      const rateKey = `resend_${clientIp}`;
-      const rateCheck = await checkRateLimitAsync(rateKey);
-      if (!rateCheck.allowed) {
-        return NextResponse.json(
-          { error: `Too many resend attempts. Please wait ${rateCheck.retryAfter} seconds.` },
-          { status: 429 }
-        );
+      const rateCheck = await checkEmailVerifyResendRateLimit(request, email);
+      if (!rateCheck.allowed && rateCheck.response) {
+        return rateCheck.response;
       }
 
       const resendResult = await resendVerificationEmailTokenAsync(email, clientIp);
@@ -109,7 +123,8 @@ export async function POST(request: Request) {
         const { html, text } = renderVerificationEmail({
           recipientName: resendResult.user.displayName,
           verificationUrl,
-          expiresInMinutes: 30
+          expiresInMinutes: 30,
+          baseUrl
         });
 
         const emailResult = await sendBrevoEmail({

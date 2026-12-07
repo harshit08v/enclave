@@ -223,16 +223,17 @@ export async function runSecurityRemediationRegressionTests() {
   // INVARIANT 9: Production Redis Fail-Closed
   console.log('[REGRESSION 9] Missing Production Redis Configuration Fails Closed');
   let threwExpected = false;
+  const origEnv9 = process.env.NODE_ENV;
   try {
-    const origEnv = process.env.NODE_ENV;
     process.env.NODE_ENV = 'production';
     const badAdapter = new DistributedRoomStoreAdapter('', '');
     if (!badAdapter.isConfigured) {
       threwExpected = true;
     }
-    process.env.NODE_ENV = origEnv;
   } catch {
     threwExpected = true;
+  } finally {
+    process.env.NODE_ENV = origEnv9;
   }
   assert.strictEqual(threwExpected, true, 'Unconfigured distributed adapter must fail closed');
   console.log('  ✔ Production fail-closed without Redis verified');

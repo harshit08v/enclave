@@ -22,29 +22,29 @@ import {
   type User as FirebaseUser,
   type Auth
 } from 'firebase/auth';
+import { resolveClientFirebaseConfig } from './envConfig';
 
-const firebaseConfig = {
-  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || 'AIzaSyB0f6mmEl2Wgux8_4DvoQxys-Vn76R5Qh4',
-  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || 'enclave-1cd2f.firebaseapp.com',
-  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || 'enclave-1cd2f',
-  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || 'enclave-1cd2f.firebasestorage.app',
-  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || '269743748468',
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || '1:269743748468:web:acf89bf23388e53d69e821',
-  measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID || 'G-PL48TPKE6S'
-};
+let cachedApp: FirebaseApp | null = null;
+let cachedAuth: Auth | null = null;
+let cachedGoogleProvider: GoogleAuthProvider | null = null;
 
-// Initialize Firebase singleton
-export const firebaseApp: FirebaseApp = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
+function ensureFirebaseClientInitialized(): { app: FirebaseApp; auth: Auth; googleProvider: GoogleAuthProvider } {
+  if (cachedApp && cachedAuth && cachedGoogleProvider) {
+    return { app: cachedApp, auth: cachedAuth, googleProvider: cachedGoogleProvider };
+  }
 
-// Auth singleton
-export const auth: Auth = getAuth(firebaseApp);
-export function getFirebaseAuth(): Auth {
-  return auth;
+  const config = resolveClientFirebaseConfig();
+  cachedApp = getApps().length === 0 ? initializeApp(config) : getApp();
+  cachedAuth = getAuth(cachedApp);
+  cachedGoogleProvider = new GoogleAuthProvider();
+  cachedGoogleProvider.setCustomParameters({ prompt: 'select_account' });
+
+  return { app: cachedApp, auth: cachedAuth, googleProvider: cachedGoogleProvider };
 }
 
-// Google Auth Provider configured with prompt for account selection
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
+export function getFirebaseAuth(): Auth {
+  return ensureFirebaseClientInitialized().auth;
+}
 
 /**
  * Signs in using Google via a browser popup, with seamless redirect fallback
@@ -52,6 +52,7 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
  * Google accounts are verified by default (`emailVerified: true`).
  */
 export async function signInWithGoogle(): Promise<{ user: FirebaseUser } | null> {
+  const { auth, googleProvider } = ensureFirebaseClientInitialized();
   try {
     const result = await signInWithPopup(auth, googleProvider);
     return { user: result.user };
@@ -70,6 +71,7 @@ export async function signInWithGoogle(): Promise<{ user: FirebaseUser } | null>
  * Checks if a user has completed sign-in via redirect fallback.
  */
 export async function checkGoogleRedirectResult(): Promise<{ user: FirebaseUser } | null> {
+  const { auth } = ensureFirebaseClientInitialized();
   try {
     const result = await getRedirectResult(auth);
     if (result && result.user) {
@@ -86,6 +88,7 @@ export async function checkGoogleRedirectResult(): Promise<{ user: FirebaseUser 
  * Signs in using Email and Password.
  */
 export async function signInWithEmail(email: string, pass: string): Promise<{ user: FirebaseUser }> {
+  const { auth } = ensureFirebaseClientInitialized();
   const result = await signInWithEmailAndPassword(auth, email.trim(), pass);
   return { user: result.user };
 }
@@ -99,6 +102,7 @@ export async function signUpWithEmail(
   pass: string,
   displayName: string
 ): Promise<{ user: FirebaseUser }> {
+  const { auth } = ensureFirebaseClientInitialized();
   const result = await createUserWithEmailAndPassword(auth, email.trim(), pass);
   
   if (displayName.trim()) {
@@ -123,6 +127,7 @@ export async function signUpWithEmail(
  * Resends a Firebase email verification link to the current or given user.
  */
 export async function resendVerificationEmail(user?: FirebaseUser | null): Promise<void> {
+  const { auth } = ensureFirebaseClientInitialized();
   const targetUser = user || auth.currentUser;
   if (!targetUser) {
     throw new Error('No user is currently signed in to receive a verification email.');
@@ -134,6 +139,7 @@ export async function resendVerificationEmail(user?: FirebaseUser | null): Promi
  * Signs out from Firebase Authentication.
  */
 export async function signOutFirebase(): Promise<void> {
+  const { auth } = ensureFirebaseClientInitialized();
   await signOut(auth);
 }
 
@@ -141,6 +147,7 @@ export async function signOutFirebase(): Promise<void> {
  * Fetches the current Firebase ID token (JWT) for authenticating API requests.
  */
 export async function getFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  const { auth } = ensureFirebaseClientInitialized();
   if (!auth.currentUser) return null;
   try {
     return await auth.currentUser.getIdToken(forceRefresh);
@@ -153,6 +160,7 @@ export async function getFirebaseIdToken(forceRefresh = false): Promise<string |
  * Applies a Firebase action code (oobCode) from an email verification link.
  */
 export async function verifyFirebaseEmailCode(oobCode: string): Promise<void> {
+  const { auth } = ensureFirebaseClientInitialized();
   await applyActionCode(auth, oobCode);
 }
 
@@ -163,6 +171,7 @@ export async function resetUserPassword(email: string): Promise<void> {
   if (!email || !email.trim()) {
     throw new Error('Please enter your email address to reset your password.');
   }
+  const { auth } = ensureFirebaseClientInitialized();
   await sendPasswordResetEmail(auth, email.trim());
 }
 

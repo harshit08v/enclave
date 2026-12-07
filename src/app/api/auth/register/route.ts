@@ -8,7 +8,8 @@ import {
   renderVerificationEmail,
   getAppBaseUrl
 } from '@/lib/serverEmail';
-import { getTrustedClientIp, checkRateLimitAsync, recordFailedAttemptAsync } from '@/lib/serverRoomStore';
+import { extractTrustedClientIp } from '@/lib/trustedClientIp';
+import { checkRegisterSubmitRateLimit, checkRegisterCheckRateLimit } from '@/lib/authRateLimiter';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -16,8 +17,14 @@ export const dynamic = 'force-dynamic';
 /**
  * GET /api/auth/register
  * Checks verification status for an email or user ID.
+ * Rate-limited to prevent automated user enumeration.
  */
 export async function GET(request: Request) {
+  const rateCheck = await checkRegisterCheckRateLimit(request);
+  if (!rateCheck.allowed && rateCheck.response) {
+    return rateCheck.response;
+  }
+
   const { searchParams } = new URL(request.url);
   const identifier = searchParams.get('id') || searchParams.get('email');
 
@@ -43,41 +50,34 @@ export async function GET(request: Request) {
 /**
  * POST /api/auth/register
  * Validates signup inputs on the server, creates unverified user, and dispatches Brevo verification email.
+ * Protected by multi-dimensional rate limiting (Account + IP + Subnet).
  */
 export async function POST(request: Request) {
-  const clientIp = getTrustedClientIp(request);
-  const rateKey = `signup_${clientIp}`;
-
-  const rateCheck = await checkRateLimitAsync(rateKey);
-  if (!rateCheck.allowed) {
-    return NextResponse.json(
-      { error: `Too many registration attempts. Please wait ${rateCheck.retryAfter} seconds.` },
-      {
-        status: 429,
-        headers: { 'Retry-After': String(rateCheck.retryAfter || 300) }
-      }
-    );
-  }
-
   try {
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
     const { id, email, displayName, password } = body || {};
 
+    const rateCheck = await checkRegisterSubmitRateLimit(
+      request,
+      typeof email === 'string' ? email : undefined
+    );
+    if (!rateCheck.allowed && rateCheck.response) {
+      return rateCheck.response;
+    }
+
     if (!email || typeof email !== 'string' || !email.includes('@')) {
-      await recordFailedAttemptAsync(rateKey);
       return NextResponse.json({ error: 'A valid email address is required.' }, { status: 400 });
     }
 
     if (!displayName || typeof displayName !== 'string' || displayName.trim().length < 2) {
-      await recordFailedAttemptAsync(rateKey);
       return NextResponse.json({ error: 'Display name must be at least 2 characters.' }, { status: 400 });
     }
 
     if (password && (typeof password !== 'string' || password.length < 8)) {
-      await recordFailedAttemptAsync(rateKey);
       return NextResponse.json({ error: 'Password must be at least 8 characters long.' }, { status: 400 });
     }
 
+    const clientIp = extractTrustedClientIp(request).ip;
     const userId = id && typeof id === 'string' ? id.trim() : `usr_${Math.random().toString(36).substring(2, 9)}`;
 
     // Create server account in unverified status
@@ -104,7 +104,8 @@ export async function POST(request: Request) {
     const { html, text } = renderVerificationEmail({
       recipientName: displayName.trim(),
       verificationUrl,
-      expiresInMinutes: 30
+      expiresInMinutes: 30,
+      baseUrl
     });
 
     // Send via Brevo

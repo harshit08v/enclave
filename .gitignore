@@ -43,3 +43,6 @@ next-env.d.ts
 
 # local runtime data storage
 .enclave-data/
+
+# source review archives
+*.zip
