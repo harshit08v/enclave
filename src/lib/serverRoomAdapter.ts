@@ -1111,15 +1111,27 @@ export class DistributedRoomStoreAdapter implements IRoomStoreAdapter {
   }
 
   async getRoom(roomId: string): Promise<ServerRoomRecord | null> {
-    const raw = await this.redisCommand<string | null>(['GET', this.roomKey(roomId)]);
-    if (!raw) return null;
+    const [raw, rawPackets] = await this.redisPipeline<string | string[] | null>([
+      ['GET', this.roomKey(roomId)],
+      ['LRANGE', this.packetsKey(roomId), 0, -1]
+    ]);
+    if (!raw || typeof raw !== 'string' && typeof raw !== 'object') return null;
 
     try {
-      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : (raw as Record<string, any>);
       if (!parsed || !parsed.meta) return null;
 
-      // Packets are loaded from segregated packet list
-      const packets = await this.getPackets(roomId, 0);
+      const now = Date.now();
+      const packets: WirePacket[] = [];
+      if (Array.isArray(rawPackets)) {
+        for (const item of rawPackets) {
+          try {
+            const p: WirePacket = typeof item === 'string' ? JSON.parse(item) : (item as WirePacket);
+            if (p.expiresAt && p.expiresAt <= now) continue;
+            packets.push(p);
+          } catch {}
+        }
+      }
 
       return {
         meta: parsed.meta,
@@ -1128,7 +1140,7 @@ export class DistributedRoomStoreAdapter implements IRoomStoreAdapter {
         participantInfo: new Map(parsed.participantInfo || []),
         recentPackets: packets,
         encryptedMedia: new Map(), // Segregated on demand
-        lastActivity: parsed.lastActivity || parsed.meta.createdAt || Date.now()
+        lastActivity: parsed.lastActivity || parsed.meta.createdAt || now
       };
     } catch {
       return null;

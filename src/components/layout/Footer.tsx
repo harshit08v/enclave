@@ -36,32 +36,32 @@ export default function Footer() {
             </div>
             <ul className="space-y-2 text-xs font-mono text-[var(--text-secondary)]">
               <li>
-                <Link href="/about" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/about" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   About ENCLAVE
                 </Link>
               </li>
               <li>
-                <Link href="/how-it-works" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/how-it-works" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   How It Works
                 </Link>
               </li>
               <li>
-                <Link href="/security" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/security" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   Security Overview
                 </Link>
               </li>
               <li>
-                <Link href="/services" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/services" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   Services & Solutions
                 </Link>
               </li>
               <li>
-                <Link href="/locations" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/locations" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   Global Relay Network
                 </Link>
               </li>
               <li>
-                <Link href="/faq" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/faq" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   Frequently Asked Questions
                 </Link>
               </li>
@@ -75,42 +75,42 @@ export default function Footer() {
             </div>
             <ul className="space-y-2 text-xs font-mono text-[var(--text-secondary)]">
               <li>
-                <Link href="/legal" className="hover:text-[var(--accent)] font-medium text-[var(--text-primary)] transition-colors">
+                <Link href="/legal" prefetch={false} className="hover:text-[var(--accent)] font-medium text-[var(--text-primary)] transition-colors">
                   Legal Center Overview
                 </Link>
               </li>
               <li>
-                <Link href="/legal/privacy" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/legal/privacy" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   Privacy Policy
                 </Link>
               </li>
               <li>
-                <Link href="/legal/security" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/legal/security" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   Security Policy
                 </Link>
               </li>
               <li>
-                <Link href="/legal/terms" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/legal/terms" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   Terms of Service
                 </Link>
               </li>
               <li>
-                <Link href="/legal/cookies" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/legal/cookies" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   Cookie Policy
                 </Link>
               </li>
               <li>
-                <Link href="/legal/data-retention" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/legal/data-retention" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   Data Retention & Deletion
                 </Link>
               </li>
               <li>
-                <Link href="/legal/data-rights" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/legal/data-rights" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   Account Deletion & Rights
                 </Link>
               </li>
               <li>
-                <Link href="/legal/acceptable-use" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/legal/acceptable-use" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   Acceptable Use Policy
                 </Link>
               </li>
@@ -124,27 +124,27 @@ export default function Footer() {
             </div>
             <ul className="space-y-2 text-xs font-mono text-[var(--text-secondary)]">
               <li>
-                <Link href="/contact" className="hover:text-[var(--accent)] font-medium text-[var(--text-primary)] transition-colors">
+                <Link href="/contact" prefetch={false} className="hover:text-[var(--accent)] font-medium text-[var(--text-primary)] transition-colors">
                   Contact Us
                 </Link>
               </li>
               <li>
-                <Link href="/legal/contact" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/legal/contact" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   Privacy & Legal Desk
                 </Link>
               </li>
               <li>
-                <Link href="/legal/security-disclosure" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/legal/security-disclosure" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   Vulnerability Disclosure
                 </Link>
               </li>
               <li>
-                <Link href="/legal/legal-requests" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/legal/legal-requests" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   Law Enforcement Requests
                 </Link>
               </li>
               <li>
-                <Link href="/legal/copyright" className="hover:text-[var(--accent)] transition-colors">
+                <Link href="/legal/copyright" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
                   Copyright & Takedown
                 </Link>
               </li>
@@ -158,7 +158,7 @@ export default function Footer() {
             © {new Date().getFullYear()} ENCLAVE. Private by Design. All rights reserved.
           </div>
           <div className="flex items-center space-x-6 text-[var(--text-muted)]">
-            <Link href="/legal" className="hover:text-[var(--accent)] transition-colors">
+            <Link href="/legal" prefetch={false} className="hover:text-[var(--accent)] transition-colors">
               Legal Center
             </Link>
             <span>·</span>

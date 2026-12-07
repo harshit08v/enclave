@@ -16,13 +16,14 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: auth.error || 'Authentication required.' }, { status: 401 });
     }
 
-    const rateCheck = await checkUserSessionsListRateLimit(request, auth.uid);
+    const adapter = getAccountAdminStoreAdapter();
+    const [rateCheck, sessions] = await Promise.all([
+      checkUserSessionsListRateLimit(request, auth.uid),
+      adapter.listUserSessions ? adapter.listUserSessions(auth.uid) : Promise.resolve([])
+    ]);
     if (!rateCheck.allowed && rateCheck.response) {
       return rateCheck.response;
     }
-
-    const adapter = getAccountAdminStoreAdapter();
-    const sessions = adapter.listUserSessions ? await adapter.listUserSessions(auth.uid) : [];
 
     const sanitized = sessions.map((s) => ({
       id: s.id,

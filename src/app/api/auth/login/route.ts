@@ -1,9 +1,23 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { authenticateServerUserAsync } from '@/lib/serverUserStore';
 import { extractTrustedClientIp } from '@/lib/trustedClientIp';
 import { checkLoginRateLimit } from '@/lib/authRateLimiter';
 
 export const runtime = 'nodejs';
+
+function scheduleAfterResponse(task: () => Promise<unknown>): void {
+  try {
+    after(async () => {
+      try {
+        await task();
+      } catch {
+        // Non-blocking background persistence/audit errors must not affect login response
+      }
+    });
+  } catch {
+    void task().catch(() => {});
+  }
+}
 
 /**
  * POST /api/auth/login
@@ -35,7 +49,8 @@ export async function POST(request: Request) {
     const authResult = await authenticateServerUserAsync({
       email: email.trim(),
       password,
-      ip: clientIp
+      ip: clientIp,
+      deferBackground: scheduleAfterResponse
     });
 
     if (!authResult.success) {

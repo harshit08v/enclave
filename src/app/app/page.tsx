@@ -28,6 +28,8 @@ export default function AppDashboardPage() {
     }
     setUser(sessionUser);
     setLoading(false);
+    router.prefetch('/app/new');
+    router.prefetch('/app/profile');
 
     if (typeof window !== 'undefined') {
       const onboarded = localStorage.getItem('enclave_onboarded');

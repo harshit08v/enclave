@@ -5,7 +5,13 @@
  */
 
 import { generateSecureId } from '@/packages/crypto';
-import { getStoredUser, saveUserSession, clearUserSession, EnclaveUser, getCachedAuthToken } from './authStore';
+import {
+  getStoredUser,
+  saveUserSession,
+  clearUserSession,
+  EnclaveUser,
+  ensureFreshAuthToken
+} from './authStore';
 
 export interface UserSession {
   id: string;
@@ -27,6 +33,7 @@ export interface EmailChangeRequest {
 }
 
 const SESSIONS_STORAGE_KEY = 'enclave_active_sessions';
+const CACHED_SERVER_SESSIONS_KEY = 'enclave_cached_server_sessions';
 const EMAIL_CHANGE_STORAGE_KEY = 'enclave_pending_email_change';
 const PASSWORD_HASH_STORAGE_KEY = 'enclave_pwd_record';
 
@@ -296,23 +303,61 @@ export function revokeOtherSessions(): void {
   localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify([currentSession]));
 }
 
+export function getCachedServerSessions(): UserSession[] {
+  if (typeof window === 'undefined') return [];
+  const user = getStoredUser();
+  if (!user) return [];
+  try {
+    const raw = sessionStorage.getItem(CACHED_SERVER_SESSIONS_KEY);
+    if (!raw) return getActiveSessions();
+    const parsed = JSON.parse(raw) as { userId?: string; sessions?: UserSession[] };
+    if (parsed.userId === user.id && Array.isArray(parsed.sessions) && parsed.sessions.length > 0) {
+      return parsed.sessions;
+    }
+  } catch {}
+  return getActiveSessions();
+}
+
+function setCachedServerSessions(userId: string, sessions: UserSession[]): void {
+  if (typeof window === 'undefined' || !userId) return;
+  try {
+    sessionStorage.setItem(CACHED_SERVER_SESSIONS_KEY, JSON.stringify({ userId, sessions }));
+  } catch {}
+}
+
 /**
  * Authoritatively fetches active sessions from server Redis store
  */
 export async function fetchActiveSessionsAsync(): Promise<UserSession[]> {
   if (typeof window === 'undefined') return [];
-  const token = getCachedAuthToken();
-  if (!token) return getActiveSessions();
+  let token = await ensureFreshAuthToken(false);
+  if (!token) return getCachedServerSessions();
+
+  const requestWithToken = async (bearer: string) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      return await fetch('/api/user/sessions', {
+        headers: { Authorization: `Bearer ${bearer}` },
+        signal: controller.signal
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
   try {
-    const res = await fetch('/api/user/sessions', {
-      headers: { Authorization: `Bearer ${token}` }
-    });
-    if (!res.ok) return getActiveSessions();
+    let res = await requestWithToken(token);
+    if (res.status === 401) {
+      token = await ensureFreshAuthToken(true);
+      if (!token) return getCachedServerSessions();
+      res = await requestWithToken(token);
+    }
+    if (!res.ok) return getCachedServerSessions();
     const data = await res.json();
     if (Array.isArray(data.sessions)) {
       const user = getStoredUser();
-      return data.sessions.map((s: any) => ({
+      const mapped: UserSession[] = data.sessions.map((s: any) => ({
         id: s.id,
         userId: user?.id || '',
         deviceInfo: s.deviceLabel,
@@ -321,27 +366,39 @@ export async function fetchActiveSessionsAsync(): Promise<UserSession[]> {
         lastActive: s.lastActiveAt,
         isCurrent: Boolean(s.isCurrent)
       }));
+      if (user?.id) {
+        setCachedServerSessions(user.id, mapped);
+      }
+      return mapped;
     }
   } catch {}
-  return getActiveSessions();
+  return getCachedServerSessions();
 }
 
 /**
  * Revokes a specific session on the server
  */
 export async function revokeSessionAsync(sessionId: string): Promise<boolean> {
-  const token = getCachedAuthToken();
+  let token = await ensureFreshAuthToken(false);
   if (!token) return false;
 
-  try {
-    const res = await fetch('/api/user/sessions/revoke', {
+  const postRevoke = (bearer: string) =>
+    fetch('/api/user/sessions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
+        Authorization: `Bearer ${bearer}`
       },
       body: JSON.stringify({ sessionId })
     });
+
+  try {
+    let res = await postRevoke(token);
+    if (res.status === 401) {
+      token = await ensureFreshAuthToken(true);
+      if (!token) return false;
+      res = await postRevoke(token);
+    }
     return res.ok;
   } catch {
     return false;
@@ -352,21 +409,29 @@ export async function revokeSessionAsync(sessionId: string): Promise<boolean> {
  * Revokes all sessions except the current one on the server
  */
 export async function revokeOtherSessionsAsync(): Promise<boolean> {
-  const token = getCachedAuthToken();
+  let token = await ensureFreshAuthToken(false);
   if (!token) {
     revokeOtherSessions();
     return true;
   }
 
-  try {
-    const res = await fetch('/api/user/sessions/revoke', {
+  const postRevokeAll = (bearer: string) =>
+    fetch('/api/user/sessions', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`
+        Authorization: `Bearer ${bearer}`
       },
       body: JSON.stringify({ allOther: true })
     });
+
+  try {
+    let res = await postRevokeAll(token);
+    if (res.status === 401) {
+      token = await ensureFreshAuthToken(true);
+      if (!token) return false;
+      res = await postRevokeAll(token);
+    }
     if (res.ok) {
       revokeOtherSessions();
       return true;

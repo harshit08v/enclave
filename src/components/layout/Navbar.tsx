@@ -54,6 +54,7 @@ export default function Navbar() {
               <Link
                 key={link.href}
                 href={link.href}
+                prefetch={false}
                 className={`text-xs font-mono tracking-wider transition-colors ${
                   isActive
                     ? 'text-[var(--accent)] font-semibold'
@@ -141,6 +142,7 @@ export default function Navbar() {
               <Link
                 key={link.href}
                 href={link.href}
+                prefetch={false}
                 onClick={() => setMobileMenuOpen(false)}
                 className={`text-sm font-mono py-1 transition-colors ${
                   pathname === link.href ? 'text-[var(--accent)] font-semibold' : 'text-[var(--text-secondary)] hover:text-[var(--accent)]'

@@ -1,12 +1,26 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import {
   updateRoomPresenceAsync,
-  getServerRoomAsync,
+  getServerRoomRecordAsync,
   extractAuthProof,
   verifyRoomAuthAsync,
   getTrustedClientIp
 } from '@/lib/serverRoomStore';
 import { recordAuditEventAsync } from '@/lib/serverAuditStore';
+
+function schedulePresenceAudit(task: () => Promise<unknown>): void {
+  try {
+    after(async () => {
+      try {
+        await task();
+      } catch (auditErr) {
+        console.warn('[ENCLAVE AUDIT] Failed to record join audit event:', auditErr);
+      }
+    });
+  } catch {
+    void task().catch(() => {});
+  }
+}
 
 export async function POST(
   request: Request,
@@ -15,17 +29,17 @@ export async function POST(
   try {
     const { roomId } = await params;
 
-    const room = await getServerRoomAsync(roomId);
-    if (!room) {
+    const fullRoom = await getServerRoomRecordAsync(roomId);
+    if (!fullRoom) {
       return NextResponse.json({ error: 'Room not found.' }, { status: 404 });
     }
-    if (room.state === 'DESTROYING' || room.state === 'DESTROYED') {
+    if (fullRoom.meta.state === 'DESTROYING' || fullRoom.meta.state === 'DESTROYED') {
       return NextResponse.json({ error: 'Room is inactive or destroyed.' }, { status: 410 });
     }
 
     const authProof = extractAuthProof(request);
     const pathname = new URL(request.url).pathname;
-    const isAuthorized = await verifyRoomAuthAsync(roomId, authProof, request.method, pathname);
+    const isAuthorized = await verifyRoomAuthAsync(roomId, authProof, request.method, pathname, fullRoom);
     if (!isAuthorized) {
       return NextResponse.json({ error: 'Unauthorized room participant.' }, { status: 401 });
     }
@@ -53,12 +67,13 @@ export async function POST(
       );
     }
 
-    // Record audit event for Guest/User room entry
+    // Record audit event for Guest/User room entry post-response without blocking room join
     if (action === 'join') {
       const clientIp = getTrustedClientIp(request);
       const isGuestUser = Boolean(isGuest) || (displayName && displayName !== 'Creator' && !body.isCreator);
-      try {
-        await recordAuditEventAsync({
+      const userAgent = request.headers.get('user-agent') || 'Unknown';
+      schedulePresenceAudit(() =>
+        recordAuditEventAsync({
           adminUser: displayName || participantId,
           action: isGuestUser ? 'GUEST_JOIN' : 'USER_JOIN',
           target: roomId,
@@ -73,14 +88,12 @@ export async function POST(
             displayName: displayName || 'Guest',
             isGuest: isGuestUser,
             identityKey: identityKey ? `${String(identityKey).slice(0, 12)}…` : undefined,
-            userAgent: request.headers.get('user-agent') || 'Unknown',
+            userAgent,
             clientIp,
             timestamp: Date.now()
           }
-        });
-      } catch (auditErr) {
-        console.warn('[ENCLAVE AUDIT] Failed to record join audit event:', auditErr);
-      }
+        })
+      );
     }
 
     return NextResponse.json({ success: true, ...result });

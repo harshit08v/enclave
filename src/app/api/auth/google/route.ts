@@ -1,10 +1,25 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { verifyFirebaseIdToken, extractBearerToken } from '@/lib/serverAuth';
 import { getAccountAdminStoreAdapter } from '@/lib/serverAccountAdminAdapter';
 import { recordAuditEventAsync } from '@/lib/serverAuditStore';
 import { extractTrustedClientIp } from '@/lib/trustedClientIp';
 import { checkGoogleAuthRateLimit } from '@/lib/authRateLimiter';
 import type { ServerUserRecord } from '@/lib/serverUserStore';
+
+function scheduleAfterResponse(task: () => Promise<unknown>): void {
+  try {
+    after(async () => {
+      try {
+        await task();
+      } catch {
+        // Non-blocking background persistence/audit errors must not fail auth
+      }
+    });
+  } catch {
+    // Fallback when invoked outside a Next.js request context (e.g. direct unit tests)
+    void task().catch(() => {});
+  }
+}
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -56,14 +71,6 @@ export async function POST(request: Request) {
     const uid = decoded.uid;
     const email = (decoded.email || '').trim().toLowerCase();
 
-    // Secondary rate check bound to authenticated UID
-    const uidRateCheck = await checkGoogleAuthRateLimit(request, uid);
-    if (!uidRateCheck.allowed && uidRateCheck.response) {
-      return uidRateCheck.response;
-    }
-
-    const clientIp = extractTrustedClientIp(request).ip;
-
     if (!email) {
       return NextResponse.json(
         { error: 'Google account must have an associated email address.' },
@@ -71,14 +78,22 @@ export async function POST(request: Request) {
       );
     }
 
+    const clientIp = extractTrustedClientIp(request).ip;
     const adapter = getAccountAdminStoreAdapter();
     const now = Date.now();
 
-    // Check if user already exists by email or UID
-    let existingUser = await Promise.resolve(adapter.getUserByEmail(email));
-    if (!existingUser) {
-      existingUser = await Promise.resolve(adapter.getUserById(uid));
+    // Run UID-only rate limit check concurrently with read-only user lookups (IP already checked above)
+    const [uidRateCheck, userByEmail, userById] = await Promise.all([
+      checkGoogleAuthRateLimit(request, uid, { skipIp: true }),
+      Promise.resolve(adapter.getUserByEmail(email)),
+      Promise.resolve(adapter.getUserById(uid))
+    ]);
+
+    if (!uidRateCheck.allowed && uidRateCheck.response) {
+      return uidRateCheck.response;
     }
+
+    const existingUser = userByEmail || userById;
 
     const resolvedDisplayName =
       bodyPayload.displayName ||
@@ -93,19 +108,32 @@ export async function POST(request: Request) {
       undefined;
 
     let userRecord: ServerUserRecord;
+    let needsImmediateSave = true;
 
     if (existingUser) {
+      const nextDisplayName = existingUser.displayName || resolvedDisplayName;
+      const nextAvatarUrl = existingUser.avatarUrl || resolvedAvatarUrl;
+      const profileUnchanged =
+        existingUser.isVerified &&
+        existingUser.provider === 'google.com' &&
+        existingUser.displayName === nextDisplayName &&
+        existingUser.avatarUrl === nextAvatarUrl;
+
       // Update existing user with Google sync & new login timestamp
       userRecord = {
         ...existingUser,
         lastLoginAt: now,
         isVerified: true, // Google accounts are verified
         verifiedAt: existingUser.verifiedAt || now,
-        displayName: existingUser.displayName || resolvedDisplayName,
-        avatarUrl: existingUser.avatarUrl || resolvedAvatarUrl,
+        displayName: nextDisplayName,
+        avatarUrl: nextAvatarUrl,
         provider: 'google.com'
       };
-      await Promise.resolve(adapter.saveUser(userRecord));
+      if (profileUnchanged) {
+        needsImmediateSave = false;
+      } else {
+        await Promise.resolve(adapter.saveUser(userRecord));
+      }
     } else {
       // Register new Google account
       userRecord = {
@@ -123,19 +151,24 @@ export async function POST(request: Request) {
       await Promise.resolve(adapter.saveUser(userRecord));
     }
 
-    // Record audit event for compliance and admin oversight
-    await recordAuditEventAsync({
-      adminUser: 'system',
-      action: existingUser ? 'USER_LOGIN_GOOGLE' : 'USER_REGISTER_GOOGLE',
-      target: userRecord.id,
-      status: 'SUCCESS',
-      ip: clientIp,
-      metadata: {
-        email,
-        provider: 'google.com',
-        authMethod: 'firebase_google_oauth',
-        userAgent: request.headers.get('user-agent') || 'Unknown'
+    const userAgent = request.headers.get('user-agent') || 'Unknown';
+    scheduleAfterResponse(async () => {
+      if (!needsImmediateSave) {
+        await Promise.resolve(adapter.saveUser(userRecord));
       }
+      await recordAuditEventAsync({
+        adminUser: 'system',
+        action: existingUser ? 'USER_LOGIN_GOOGLE' : 'USER_REGISTER_GOOGLE',
+        target: userRecord.id,
+        status: 'SUCCESS',
+        ip: clientIp,
+        metadata: {
+          email,
+          provider: 'google.com',
+          authMethod: 'firebase_google_oauth',
+          userAgent
+        }
+      });
     });
 
     return NextResponse.json({

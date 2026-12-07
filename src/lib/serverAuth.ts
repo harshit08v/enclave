@@ -5,11 +5,26 @@
  */
 
 import { createHash, randomBytes } from 'node:crypto';
+import { after } from 'next/server';
 import * as jose from 'jose';
 import type { DecodedIdToken } from 'firebase-admin/auth';
 import { getAccountAdminStoreAdapter, UserSessionRecord } from './serverAccountAdminAdapter';
 import { getTrustedClientIp } from './serverRoomStore';
 import { resolveServerFirebaseProjectId } from './envConfig';
+
+function scheduleAuthBackground(task: () => Promise<unknown>): void {
+  try {
+    after(async () => {
+      try {
+        await task();
+      } catch {
+        // Non-blocking background persistence
+      }
+    });
+  } catch {
+    void task().catch(() => {});
+  }
+}
 
 // Cached JWKS remote keyset for Google Firebase Token Verification (Web Crypto compatible)
 let googleJwks: ReturnType<typeof jose.createRemoteJWKSet> | null = null;
@@ -175,9 +190,47 @@ export async function authenticateServerRequest(request: Request): Promise<Verif
   const decoded = result.decoded;
   let isVerified = Boolean(decoded.email_verified);
   const provider = decoded.firebase?.sign_in_provider || 'unknown';
+  const normalizedEmail = decoded.email ? decoded.email.toLowerCase().trim() : '';
 
-  // If Firebase ID token is not marked email_verified, reconcile with serverUserStore (e.g. Brevo email verification)
-  if (!isVerified && decoded.email) {
+  // Validate server-side session lifecycle and look up persistent user concurrently
+  const tokenHash = createHash('sha256').update(token.trim()).digest('hex');
+  const adapter = getAccountAdminStoreAdapter();
+  let sessionId: string | undefined;
+
+  const getSessionByTokenHash = adapter.getUserSessionByTokenHash;
+  const [existingSession, userByEmail] = await Promise.all([
+    getSessionByTokenHash
+      ? Promise.resolve(getSessionByTokenHash.call(adapter, tokenHash)).catch(() => null)
+      : Promise.resolve(null),
+    normalizedEmail
+      ? Promise.resolve(adapter.getUserByEmail(normalizedEmail)).catch(() => null)
+      : Promise.resolve(null)
+  ]);
+
+  if (existingSession) {
+    if (existingSession.isRevoked || Date.now() > existingSession.expiresAt) {
+      return {
+        authenticated: false,
+        isVerified: false,
+        error: 'Session has been revoked or expired.'
+      };
+    }
+    sessionId = existingSession.id;
+  }
+
+  let existingUser = userByEmail;
+  if (!existingUser && adapter.getUserById) {
+    try {
+      existingUser = await Promise.resolve(adapter.getUserById(decoded.uid));
+    } catch {
+      existingUser = null;
+    }
+  }
+
+  // Reconcile Brevo/server verification when Firebase ID token is not marked email_verified
+  if (!isVerified && existingUser?.isVerified) {
+    isVerified = true;
+  } else if (!isVerified && decoded.email && !existingUser) {
     try {
       const { getServerUserStatusAsync } = await import('./serverUserStore');
       const userStatus = await getServerUserStatusAsync(decoded.email);
@@ -189,90 +242,67 @@ export async function authenticateServerRequest(request: Request): Promise<Verif
     }
   }
 
-  // Validate server-side session lifecycle and revocation state
-  const tokenHash = createHash('sha256').update(token.trim()).digest('hex');
-  const adapter = getAccountAdminStoreAdapter();
-  let sessionId: string | undefined;
+  // Schedule or persist session & OAuth user sync without blocking hot path unnecessarily
+  const now = Date.now();
+  const isGoogle = provider === 'google.com' || decoded.firebase?.sign_in_provider === 'google.com';
 
-  if (adapter.getUserSessionByTokenHash) {
-    try {
-      const existingSession = await adapter.getUserSessionByTokenHash(tokenHash);
-      if (existingSession) {
-        if (existingSession.isRevoked || Date.now() > existingSession.expiresAt) {
-          return {
-            authenticated: false,
-            isVerified: false,
-            error: 'Session has been revoked or expired.'
-          };
-        }
-        sessionId = existingSession.id;
-        // Update lastActiveAt if more than 60s has passed
-        if (Date.now() - existingSession.lastActiveAt > 60000) {
-          existingSession.lastActiveAt = Date.now();
-          await adapter.saveUserSession?.(existingSession);
-        }
-      } else {
-        // Register new active session in store
-        const userAgent = request.headers.get('user-agent') || '';
-        const deviceLabel = parseDeviceLabel(userAgent);
-        const ip = getTrustedClientIp(request);
-        const now = Date.now();
-        const exp = decoded.exp ? decoded.exp * 1000 : now + 7 * 86400 * 1000;
-        sessionId = 'ses_' + randomBytes(12).toString('hex');
-        const newSession: UserSessionRecord = {
-          id: sessionId,
-          userId: decoded.uid,
-          email: decoded.email || '',
-          tokenHash,
-          deviceLabel,
-          userAgent: userAgent.slice(0, 255),
-          ip,
-          createdAt: now,
-          lastActiveAt: now,
-          expiresAt: exp,
-          isRevoked: false
-        };
-        await adapter.saveUserSession?.(newSession);
+  const saveSessionFn = adapter.saveUserSession;
+  if (getSessionByTokenHash) {
+    if (existingSession) {
+      if (now - existingSession.lastActiveAt > 60000 && saveSessionFn) {
+        existingSession.lastActiveAt = now;
+        scheduleAuthBackground(() => Promise.resolve(saveSessionFn.call(adapter, existingSession)));
       }
-    } catch {}
+    } else if (saveSessionFn) {
+      const userAgent = request.headers.get('user-agent') || '';
+      const deviceLabel = parseDeviceLabel(userAgent);
+      const ip = getTrustedClientIp(request);
+      const exp = decoded.exp ? decoded.exp * 1000 : now + 7 * 86400 * 1000;
+      sessionId = 'ses_' + randomBytes(12).toString('hex');
+      const newSession: UserSessionRecord = {
+        id: sessionId,
+        userId: decoded.uid,
+        email: decoded.email || '',
+        tokenHash,
+        deviceLabel,
+        userAgent: userAgent.slice(0, 255),
+        ip,
+        createdAt: now,
+        lastActiveAt: now,
+        expiresAt: exp,
+        isRevoked: false
+      };
+      // Register new session synchronously so immediate session listing includes it
+      await Promise.resolve(saveSessionFn.call(adapter, newSession)).catch(() => {});
+    }
   }
 
   // Authoritative auto-synchronization for Google/OAuth users into persistent user store
-  if (decoded.email) {
-    const normalizedEmail = decoded.email.toLowerCase().trim();
-    const isGoogle = provider === 'google.com' || decoded.firebase?.sign_in_provider === 'google.com';
-    try {
-      let existingUser = await Promise.resolve(adapter.getUserByEmail(normalizedEmail));
-      if (!existingUser) {
-        existingUser = await Promise.resolve(adapter.getUserById(decoded.uid));
+  if (normalizedEmail) {
+    if (!existingUser && isGoogle) {
+      const newUser = {
+        id: decoded.uid,
+        email: normalizedEmail,
+        displayName: (decoded.name as string) || (decoded as any).displayName || normalizedEmail.split('@')[0] || 'User',
+        avatarSeed: normalizedEmail || decoded.uid,
+        avatarUrl: (decoded.picture as string) || undefined,
+        isVerified: Boolean(decoded.email_verified),
+        createdAt: now,
+        verifiedAt: decoded.email_verified ? now : undefined,
+        lastLoginAt: now,
+        provider: 'google.com'
+      };
+      scheduleAuthBackground(() => Promise.resolve(adapter.saveUser(newUser)));
+    } else if (existingUser && (!existingUser.lastLoginAt || now - existingUser.lastLoginAt > 300000)) {
+      existingUser.lastLoginAt = now;
+      if (decoded.email_verified && !existingUser.isVerified) {
+        existingUser.isVerified = true;
+        existingUser.verifiedAt = existingUser.verifiedAt || now;
       }
-      if (!existingUser && isGoogle) {
-        const newUser = {
-          id: decoded.uid,
-          email: normalizedEmail,
-          displayName: (decoded.name as string) || (decoded as any).displayName || normalizedEmail.split('@')[0] || 'User',
-          avatarSeed: normalizedEmail || decoded.uid,
-          avatarUrl: (decoded.picture as string) || undefined,
-          isVerified: Boolean(decoded.email_verified),
-          createdAt: Date.now(),
-          verifiedAt: decoded.email_verified ? Date.now() : undefined,
-          lastLoginAt: Date.now(),
-          provider: 'google.com'
-        };
-        await Promise.resolve(adapter.saveUser(newUser));
-      } else if (existingUser && (!existingUser.lastLoginAt || Date.now() - existingUser.lastLoginAt > 300000)) {
-        existingUser.lastLoginAt = Date.now();
-        if (decoded.email_verified && !existingUser.isVerified) {
-          existingUser.isVerified = true;
-          existingUser.verifiedAt = existingUser.verifiedAt || Date.now();
-        }
-        if (isGoogle && !existingUser.provider) {
-          existingUser.provider = 'google.com';
-        }
-        await Promise.resolve(adapter.saveUser(existingUser));
+      if (isGoogle && !existingUser.provider) {
+        existingUser.provider = 'google.com';
       }
-    } catch {
-      // Non-blocking auto-sync
+      scheduleAuthBackground(() => Promise.resolve(adapter.saveUser(existingUser!)));
     }
   }
 

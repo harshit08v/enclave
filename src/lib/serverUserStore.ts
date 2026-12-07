@@ -601,11 +601,9 @@ export async function getServerUserStatusAsync(identifier: string): Promise<{
 }> {
   const normalized = identifier.trim().toLowerCase();
   const adapter = getAccountAdminStoreAdapter();
-  let record = await adapter.getUserByEmail(normalized);
-
-  if (!record) {
-    record = await adapter.getUserById(identifier.trim());
-  }
+  const record = normalized.includes('@')
+    ? await adapter.getUserByEmail(normalized)
+    : await adapter.getUserById(identifier.trim());
 
   if (!record) {
     return { exists: false, isVerified: false };
@@ -659,12 +657,21 @@ export async function authenticateServerUserAsync(params: {
   email: string;
   password?: string;
   ip: string;
+  deferBackground?: (task: () => Promise<unknown>) => void;
 }): Promise<{
   success: boolean;
   requiresVerification?: boolean;
   user?: Omit<ServerUserRecord, 'passwordHash' | 'verificationTokenHash'>;
   error?: string;
 }> {
+  const runDeferred = async (task: () => Promise<unknown>) => {
+    if (params.deferBackground) {
+      params.deferBackground(task);
+      return;
+    }
+    await task();
+  };
+
   const normalizedEmail = params.email.trim().toLowerCase();
   const adapter = getAccountAdminStoreAdapter();
   const user = await adapter.getUserByEmail(normalizedEmail);
@@ -674,15 +681,18 @@ export async function authenticateServerUserAsync(params: {
     // Execute dummy Argon2id verification with exact production parameters (m=65536, t=3, p=1)
     // using fixed, non-user-controlled test-independent values to neutralize side-channel timing discrepancy.
     await verifyDummyPasswordAsync();
-    await recordSecurityIncidentAsync({
-      type: 'INVALID_AUTH_ATTEMPT',
-      ip: params.ip,
-      detail: `Login attempt for non-existent account: ${normalizedEmail}`,
-      severity: 'LOW'
-    });
+    await runDeferred(() =>
+      recordSecurityIncidentAsync({
+        type: 'INVALID_AUTH_ATTEMPT',
+        ip: params.ip,
+        detail: `Login attempt for non-existent account: ${normalizedEmail}`,
+        severity: 'LOW'
+      })
+    );
     return { success: false, error: 'Invalid email address or password.' };
   }
 
+  let savedWithRehash = false;
   if (user.passwordHash) {
     if (!params.password) {
       return { success: false, error: 'Password is required.' };
@@ -690,12 +700,14 @@ export async function authenticateServerUserAsync(params: {
     const { valid, needsRehash } = await verifyUserPassword(params.password, user.passwordHash);
 
     if (!valid) {
-      await recordSecurityIncidentAsync({
-        type: 'INVALID_AUTH_ATTEMPT',
-        ip: params.ip,
-        detail: `Failed password login for account: ${user.id}`,
-        severity: 'MEDIUM'
-      });
+      await runDeferred(() =>
+        recordSecurityIncidentAsync({
+          type: 'INVALID_AUTH_ATTEMPT',
+          ip: params.ip,
+          detail: `Failed password login for account: ${user.id}`,
+          severity: 'MEDIUM'
+        })
+      );
       return { success: false, error: 'Invalid email address or password.' };
     }
 
@@ -703,19 +715,25 @@ export async function authenticateServerUserAsync(params: {
     if (needsRehash) {
       try {
         user.passwordHash = await hashUserPassword(params.password);
+        if (user.isVerified) {
+          user.lastLoginAt = Date.now();
+        }
         await adapter.saveUser(user);
+        savedWithRehash = true;
         serverUserStore.set(normalizedEmail, user);
         if (process.env.NODE_ENV !== 'production') {
           persistUsersToDisk();
         }
-        await recordAuditEventAsync({
-          adminUser: 'system',
-          action: 'USER_PASSWORD_MIGRATED_ARGON2ID',
-          target: user.id,
-          status: 'SUCCESS',
-          ip: params.ip,
-          metadata: { email: normalizedEmail }
-        });
+        await runDeferred(() =>
+          recordAuditEventAsync({
+            adminUser: 'system',
+            action: 'USER_PASSWORD_MIGRATED_ARGON2ID',
+            target: user.id,
+            status: 'SUCCESS',
+            ip: params.ip,
+            metadata: { email: normalizedEmail }
+          })
+        );
       } catch (err) {
         console.warn('[ENCLAVE AUTH] Could not rehash legacy password to Argon2id:', err);
       }
@@ -732,14 +750,16 @@ export async function authenticateServerUserAsync(params: {
   void verificationTokenHash;
 
   if (!user.isVerified) {
-    await recordAuditEventAsync({
-      adminUser: 'system',
-      action: 'USER_LOGIN_BLOCKED_UNVERIFIED',
-      target: user.id,
-      status: 'FAILED',
-      ip: params.ip,
-      metadata: { email: normalizedEmail }
-    });
+    await runDeferred(() =>
+      recordAuditEventAsync({
+        adminUser: 'system',
+        action: 'USER_LOGIN_BLOCKED_UNVERIFIED',
+        target: user.id,
+        status: 'FAILED',
+        ip: params.ip,
+        metadata: { email: normalizedEmail }
+      })
+    );
     return {
       success: false,
       requiresVerification: true,
@@ -749,20 +769,23 @@ export async function authenticateServerUserAsync(params: {
   }
 
   user.lastLoginAt = Date.now();
-  await adapter.saveUser(user);
   serverUserStore.set(normalizedEmail, user);
 
-  if (process.env.NODE_ENV !== 'production') {
-    persistUsersToDisk();
-  }
-
-  await recordAuditEventAsync({
-    adminUser: 'system',
-    action: 'USER_LOGIN_SUCCESS',
-    target: user.id,
-    status: 'SUCCESS',
-    ip: params.ip,
-    metadata: { email: normalizedEmail }
+  await runDeferred(async () => {
+    if (!savedWithRehash) {
+      await adapter.saveUser(user);
+      if (process.env.NODE_ENV !== 'production') {
+        persistUsersToDisk();
+      }
+    }
+    await recordAuditEventAsync({
+      adminUser: 'system',
+      action: 'USER_LOGIN_SUCCESS',
+      target: user.id,
+      status: 'SUCCESS',
+      ip: params.ip,
+      metadata: { email: normalizedEmail }
+    });
   });
 
   return {
@@ -778,6 +801,7 @@ export async function authenticateServerUser(params: {
   email: string;
   password?: string;
   ip: string;
+  deferBackground?: (task: () => Promise<unknown>) => void;
 }): Promise<{
   success: boolean;
   requiresVerification?: boolean;

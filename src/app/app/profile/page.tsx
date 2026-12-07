@@ -35,6 +35,7 @@ import {
   verifyEmailChange,
   changePassword,
   getActiveSessions,
+  getCachedServerSessions,
   revokeOtherSessions,
   fetchActiveSessionsAsync,
   revokeSessionAsync,
@@ -79,6 +80,7 @@ export default function ProfilePage() {
 
   // Sessions State
   const [sessions, setSessions] = useState<UserSession[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(true);
   const [revokingSessions, setRevokingSessions] = useState(false);
   const [sessionSuccess, setSessionSuccess] = useState(false);
 
@@ -96,10 +98,31 @@ export default function ProfilePage() {
       router.push('/login');
       return;
     }
+    router.prefetch('/app');
     setUser(sessionUser);
     setDisplayName(sessionUser.displayName);
-    fetchActiveSessionsAsync().then(setSessions);
+    // Immediately hydrate cached/local sessions so UI renders without blocking on network
+    const initialSessions = getCachedServerSessions();
+    if (initialSessions.length > 0) {
+      setSessions(initialSessions);
+    } else {
+      setSessions(getActiveSessions());
+    }
     setLoading(false);
+
+    let active = true;
+    fetchActiveSessionsAsync()
+      .then((serverSessions) => {
+        if (active && serverSessions.length > 0) {
+          setSessions(serverSessions);
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingSessions(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [router]);
 
   // Handle Profile Photo Upload
@@ -739,7 +762,14 @@ export default function ProfilePage() {
         <section className="bg-[var(--surface)] border border-[var(--border)] rounded-2xl p-6 sm:p-8 shadow-xs space-y-6">
           <div className="flex items-center justify-between border-b border-[var(--border)] pb-4">
             <div>
-              <h2 className="text-lg font-medium text-[var(--text-primary)]">Active Sessions</h2>
+              <h2 className="text-lg font-medium text-[var(--text-primary)] flex items-center gap-2">
+                <span>Active Sessions</span>
+                {loadingSessions && (
+                  <span className="text-[10px] font-mono text-[var(--text-muted)] font-normal animate-pulse">
+                    Syncing…
+                  </span>
+                )}
+              </h2>
               <p className="text-xs text-[var(--text-secondary)]">
                 Devices currently authenticated with this ENCLAVE account.
               </p>

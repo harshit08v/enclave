@@ -1,10 +1,7 @@
 import { NextResponse } from 'next/server';
 import {
   pushEncryptedPacketAsync,
-  getEncryptedPacketsAsync,
-  getServerRoomAsync,
   extractAuthProof,
-  verifyRoomAuthAsync,
   getServerRoomRecordAsync,
   verifyRoomAuthDetailedAsync
 } from '@/lib/serverRoomStore';
@@ -16,28 +13,23 @@ export async function POST(
   try {
     const { roomId } = await params;
 
-    const room = await getServerRoomAsync(roomId);
-    if (!room) {
+    const fullRoomRecord = await getServerRoomRecordAsync(roomId);
+    if (!fullRoomRecord) {
       return NextResponse.json({ error: 'Room not found.' }, { status: 404 });
     }
-    if (room.state === 'DESTROYING' || room.state === 'DESTROYED') {
+    if (fullRoomRecord.meta.state === 'DESTROYING' || fullRoomRecord.meta.state === 'DESTROYED') {
       return NextResponse.json({ error: 'Room expired, locked, or destroyed.' }, { status: 410 });
     }
 
-    // Verify room participant authorization
+    // Verify room participant authorization reusing preloaded room record
     const authProof = extractAuthProof(request);
     const pathname = new URL(request.url).pathname;
-    const authResult = await verifyRoomAuthDetailedAsync(roomId, authProof, request.method, pathname);
+    const authResult = await verifyRoomAuthDetailedAsync(roomId, authProof, request.method, pathname, fullRoomRecord);
     if (!authResult.valid) {
       return NextResponse.json({ error: 'Unauthorized room participant.' }, { status: 401 });
     }
 
     const packet = await request.json();
-
-    const fullRoomRecord = await getServerRoomRecordAsync(roomId);
-    if (!fullRoomRecord) {
-      return NextResponse.json({ error: 'Room not found.' }, { status: 404 });
-    }
 
     if (!packet || !packet.senderId) {
       return NextResponse.json({ error: 'Malformed wire packet structure: missing senderId.' }, { status: 400 });
@@ -115,18 +107,18 @@ export async function GET(
   try {
     const { roomId } = await params;
 
-    const room = await getServerRoomAsync(roomId);
-    if (!room) {
+    const fullRoomRecord = await getServerRoomRecordAsync(roomId);
+    if (!fullRoomRecord) {
       return NextResponse.json({ error: 'Room not found.' }, { status: 404 });
     }
-    if (room.state === 'DESTROYING' || room.state === 'DESTROYED') {
+    if (fullRoomRecord.meta.state === 'DESTROYING' || fullRoomRecord.meta.state === 'DESTROYED') {
       return NextResponse.json({ error: 'Room expired, locked, or destroyed.' }, { status: 410 });
     }
 
-    // Verify room participant authorization
+    // Verify room participant authorization reusing preloaded room record
     const authProof = extractAuthProof(request);
     const pathname = new URL(request.url).pathname;
-    const authResult = await verifyRoomAuthDetailedAsync(roomId, authProof, request.method, pathname);
+    const authResult = await verifyRoomAuthDetailedAsync(roomId, authProof, request.method, pathname, fullRoomRecord);
     if (!authResult.valid) {
       return NextResponse.json({ error: 'Unauthorized room participant.' }, { status: 401 });
     }
@@ -138,7 +130,15 @@ export async function GET(
       ? parseInt(cursorParam, 10)
       : undefined;
 
-    const packets = await getEncryptedPacketsAsync(roomId, since, afterCursor);
+    const now = Date.now();
+    const packets = (fullRoomRecord.recentPackets || []).filter((p) => {
+      if (p.expiresAt && p.expiresAt <= now) return false;
+      if (afterCursor !== undefined && !isNaN(afterCursor)) {
+        if (p.relaySeq !== undefined) return p.relaySeq > afterCursor;
+        return p.timestamp > since;
+      }
+      return p.timestamp > since;
+    });
     const nextCursor = packets.length > 0 && typeof packets[packets.length - 1].relaySeq === 'number'
       ? packets[packets.length - 1].relaySeq
       : afterCursor;

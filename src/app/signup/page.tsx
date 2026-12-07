@@ -52,6 +52,7 @@ export default function SignupPage() {
   // Prefill email from query parameter if directed from login and set SEO title
   React.useEffect(() => {
     document.title = 'Create Account | ENCLAVE — Ephemeral Private Communication';
+    router.prefetch('/app');
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const prefillEmail = params.get('email');
@@ -66,7 +67,7 @@ export default function SignupPage() {
         setVerificationPending(true);
       }
     }
-  }, []);
+  }, [router]);
 
   // Real-time verification polling: auto-detects when user verifies on phone, tablet, or another tab
   React.useEffect(() => {
@@ -186,12 +187,12 @@ export default function SignupPage() {
     let isMounted = true;
     const checkRedirect = async () => {
       try {
-        const { checkGoogleRedirectResult, getFirebaseIdToken } = await import('@/lib/firebaseClient');
+        const { checkGoogleRedirectResult } = await import('@/lib/firebaseClient');
         const res = await checkGoogleRedirectResult();
         if (res && res.user && isMounted) {
           setGoogleLoading(true);
           const fbUser = res.user;
-          const token = await getFirebaseIdToken();
+          const token = await fbUser.getIdToken();
           const user: EnclaveUser = {
             id: fbUser.uid,
             email: fbUser.email || '',
@@ -203,23 +204,22 @@ export default function SignupPage() {
             provider: 'google.com',
             idToken: token || undefined
           };
-          // Sync Google user with server account store so they appear in admin panel
-          try {
-            await fetch('/api/auth/google', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(token ? { Authorization: `Bearer ${token}` } : {})
-              },
-              body: JSON.stringify({
-                idToken: token,
-                displayName: fbUser.displayName,
-                photoURL: fbUser.photoURL
-              })
-            });
-          } catch (syncErr) {
+          // Sync Google user with server account store in background without blocking navigation
+          void fetch('/api/auth/google', {
+            method: 'POST',
+            keepalive: true,
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {})
+            },
+            body: JSON.stringify({
+              idToken: token,
+              displayName: fbUser.displayName,
+              photoURL: fbUser.photoURL
+            })
+          }).catch((syncErr) => {
             console.warn('Google server sync notice:', syncErr);
-          }
+          });
 
           setCachedAuthToken(token);
           saveUserSession(user, true);
@@ -243,14 +243,14 @@ export default function SignupPage() {
     setGoogleLoading(true);
 
     try {
-      const { signInWithGoogle, getFirebaseIdToken } = await import('@/lib/firebaseClient');
+      const { signInWithGoogle } = await import('@/lib/firebaseClient');
       const res = await signInWithGoogle();
       if (!res) {
         // Redirect flow in progress (popup was blocked or mobile browser navigated)
         return;
       }
       const { user: fbUser } = res;
-      const token = await getFirebaseIdToken();
+      const token = await fbUser.getIdToken();
 
       const user: EnclaveUser = {
         id: fbUser.uid,
@@ -264,23 +264,22 @@ export default function SignupPage() {
         idToken: token || undefined
       };
 
-      // Sync Google user with server account store so they appear in admin panel
-      try {
-        await fetch('/api/auth/google', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {})
-          },
-          body: JSON.stringify({
-            idToken: token,
-            displayName: fbUser.displayName,
-            photoURL: fbUser.photoURL
-          })
-        });
-      } catch (syncErr) {
+      // Sync Google user with server account store in background without blocking navigation
+      void fetch('/api/auth/google', {
+        method: 'POST',
+        keepalive: true,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          idToken: token,
+          displayName: fbUser.displayName,
+          photoURL: fbUser.photoURL
+        })
+      }).catch((syncErr) => {
         console.warn('Google server sync notice:', syncErr);
-      }
+      });
 
       setCachedAuthToken(token);
       saveUserSession(user, true);

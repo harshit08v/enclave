@@ -148,8 +148,14 @@ export async function signOutFirebase(): Promise<void> {
  */
 export async function getFirebaseIdToken(forceRefresh = false): Promise<string | null> {
   const { auth } = ensureFirebaseClientInitialized();
-  if (!auth.currentUser) return null;
   try {
+    if (!auth.currentUser && typeof (auth as Auth & { authStateReady?: () => Promise<void> }).authStateReady === 'function') {
+      await Promise.race([
+        (auth as Auth & { authStateReady: () => Promise<void> }).authStateReady(),
+        new Promise<void>((resolve) => setTimeout(resolve, 1500))
+      ]);
+    }
+    if (!auth.currentUser) return null;
     return await auth.currentUser.getIdToken(forceRefresh);
   } catch {
     return null;

@@ -37,6 +37,7 @@ import {
 
 export interface AuthRateLimiterOptions extends RateLimitEngineOptions {
   pepperConfig?: PepperRotationConfig;
+  skipIp?: boolean;
 }
 
 export interface AuthRateLimitCheckResult {
@@ -417,14 +418,16 @@ export async function checkGoogleAuthRateLimit(
       });
     }
 
-    dimensions.push(
-      ...buildIpDimensions(
-        ipInfo.ip,
-        'ip_google_auth',
-        { windowMs: 900000, maxAllowed: 30 },
-        options?.pepperConfig
-      )
-    );
+    if (!options?.skipIp) {
+      dimensions.push(
+        ...buildIpDimensions(
+          ipInfo.ip,
+          'ip_google_auth',
+          { windowMs: 900000, maxAllowed: 30 },
+          options?.pepperConfig
+        )
+      );
+    }
 
     const result = await checkRateLimitSequential(dimensions, options);
     if (!result.allowed) {

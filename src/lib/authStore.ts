@@ -27,15 +27,16 @@ let inMemoryToken: string | null = null;
 export function setCachedAuthToken(token: string | null): void {
   inMemoryToken = token;
   if (typeof window !== 'undefined') {
+    const secureAttr = window.location?.protocol === 'https:' ? '; Secure' : '';
     if (token) {
       sessionStorage.setItem(AUTH_TOKEN_KEY, token);
       if (typeof document !== 'undefined') {
-        document.cookie = `enclave_firebase_token=${encodeURIComponent(token)}; path=/; SameSite=Lax; Secure`;
+        document.cookie = `enclave_firebase_token=${encodeURIComponent(token)}; path=/; SameSite=Lax${secureAttr}`;
       }
     } else {
       sessionStorage.removeItem(AUTH_TOKEN_KEY);
       if (typeof document !== 'undefined') {
-        document.cookie = `enclave_firebase_token=; path=/; max-age=0; SameSite=Lax; Secure`;
+        document.cookie = `enclave_firebase_token=; path=/; max-age=0; SameSite=Lax${secureAttr}`;
       }
     }
   }
@@ -51,6 +52,31 @@ export function getCachedAuthToken(): string | null {
     }
   }
   return null;
+}
+
+export async function ensureFreshAuthToken(forceRefresh = false): Promise<string | null> {
+  if (!forceRefresh) {
+    const cached = getCachedAuthToken();
+    if (cached) return cached;
+  }
+  if (typeof window === 'undefined') return null;
+
+  const user = getStoredUser();
+  if (user?.isGuest || user?.provider === 'legacy') {
+    return getCachedAuthToken();
+  }
+
+  try {
+    const { getFirebaseIdToken } = await import('@/lib/firebaseClient');
+    const freshToken = await getFirebaseIdToken(forceRefresh);
+    if (freshToken) {
+      setCachedAuthToken(freshToken);
+      return freshToken;
+    }
+  } catch {
+    // Fallback to cached token if Firebase SDK cannot initialize offline
+  }
+  return getCachedAuthToken();
 }
 
 // Strict in-memory one-time pass transit store (RAM only, destroyed on first read)

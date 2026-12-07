@@ -50,6 +50,7 @@ export default function LoginPage() {
 
   React.useEffect(() => {
     document.title = 'Sign In | ENCLAVE — Ephemeral Private Communication';
+    router.prefetch('/app');
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const emailParam = params.get('email');
@@ -62,7 +63,7 @@ export default function LoginPage() {
         setVerificationPending(true);
       }
     }
-  }, []);
+  }, [router]);
 
   // Real-time verification polling: auto-detects when user verifies on phone, tablet, or another tab
   React.useEffect(() => {
@@ -184,12 +185,12 @@ export default function LoginPage() {
     let isMounted = true;
     const checkRedirect = async () => {
       try {
-        const { checkGoogleRedirectResult, getFirebaseIdToken } = await import('@/lib/firebaseClient');
+        const { checkGoogleRedirectResult } = await import('@/lib/firebaseClient');
         const res = await checkGoogleRedirectResult();
         if (res && res.user && isMounted) {
           setGoogleLoading(true);
           const fbUser = res.user;
-          const token = await getFirebaseIdToken();
+          const token = await fbUser.getIdToken();
           const user: EnclaveUser = {
             id: fbUser.uid,
             email: fbUser.email || '',
@@ -201,23 +202,22 @@ export default function LoginPage() {
             provider: 'google.com',
             idToken: token || undefined
           };
-          // Sync Google user with server account store so they appear in admin panel
-          try {
-            await fetch('/api/auth/google', {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(token ? { Authorization: `Bearer ${token}` } : {})
-              },
-              body: JSON.stringify({
-                idToken: token,
-                displayName: fbUser.displayName,
-                photoURL: fbUser.photoURL
-              })
-            });
-          } catch (syncErr) {
+          // Sync Google user with server account store in background without blocking navigation
+          void fetch('/api/auth/google', {
+            method: 'POST',
+            keepalive: true,
+            headers: {
+              'Content-Type': 'application/json',
+              ...(token ? { Authorization: `Bearer ${token}` } : {})
+            },
+            body: JSON.stringify({
+              idToken: token,
+              displayName: fbUser.displayName,
+              photoURL: fbUser.photoURL
+            })
+          }).catch((syncErr) => {
             console.warn('Google server sync notice:', syncErr);
-          }
+          });
 
           setCachedAuthToken(token);
           saveUserSession(user, true);
@@ -243,14 +243,14 @@ export default function LoginPage() {
     setGoogleLoading(true);
 
     try {
-      const { signInWithGoogle, getFirebaseIdToken } = await import('@/lib/firebaseClient');
+      const { signInWithGoogle } = await import('@/lib/firebaseClient');
       const res = await signInWithGoogle();
       if (!res) {
         // Redirect flow in progress (popup was blocked or mobile browser navigated)
         return;
       }
       const { user: fbUser } = res;
-      const token = await getFirebaseIdToken();
+      const token = await fbUser.getIdToken();
 
       const user: EnclaveUser = {
         id: fbUser.uid,
@@ -264,23 +264,22 @@ export default function LoginPage() {
         idToken: token || undefined
       };
 
-      // Sync Google user with server account store so they appear in admin panel
-      try {
-        await fetch('/api/auth/google', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {})
-          },
-          body: JSON.stringify({
-            idToken: token,
-            displayName: fbUser.displayName,
-            photoURL: fbUser.photoURL
-          })
-        });
-      } catch (syncErr) {
+      // Sync Google user with server account store in background without blocking navigation
+      void fetch('/api/auth/google', {
+        method: 'POST',
+        keepalive: true,
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {})
+        },
+        body: JSON.stringify({
+          idToken: token,
+          displayName: fbUser.displayName,
+          photoURL: fbUser.photoURL
+        })
+      }).catch((syncErr) => {
         console.warn('Google server sync notice:', syncErr);
-      }
+      });
 
       setCachedAuthToken(token);
       saveUserSession(user, true);
@@ -319,22 +318,26 @@ export default function LoginPage() {
 
     try {
       // 2. Attempt Firebase Authentication
-      const { signInWithEmail, getFirebaseIdToken, mapFirebaseError } = await import('@/lib/firebaseClient');
+      const { signInWithEmail, mapFirebaseError } = await import('@/lib/firebaseClient');
 
       try {
         const { user: fbUser } = await signInWithEmail(trimmedEmail, password);
-        const token = await getFirebaseIdToken();
+
+        // Fetch ID token and (if needed) Brevo/server verification status concurrently
+        const [token, statusRes] = await Promise.all([
+          fbUser.getIdToken(),
+          !fbUser.emailVerified
+            ? fetch(`/api/auth/register?email=${encodeURIComponent(trimmedEmail)}`).then(r => r.json()).catch(() => null)
+            : Promise.resolve(null)
+        ]);
 
         // Enforce email verification for email/password accounts
-        if (!fbUser.emailVerified) {
-          const statusRes = await fetch(`/api/auth/register?email=${encodeURIComponent(trimmedEmail)}`).then(r => r.json()).catch(() => null);
-          if (!statusRes?.isVerified) {
-            setUnverifiedEmail(fbUser.email || trimmedEmail);
-            setVerificationPending(true);
-            setPassword('');
-            setLoading(false);
-            return;
-          }
+        if (!fbUser.emailVerified && !statusRes?.isVerified) {
+          setUnverifiedEmail(fbUser.email || trimmedEmail);
+          setVerificationPending(true);
+          setPassword('');
+          setLoading(false);
+          return;
         }
 
         const verifiedUser: EnclaveUser = {

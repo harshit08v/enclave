@@ -1096,11 +1096,35 @@ export class DistributedAccountAdminStoreAdapter implements IAccountAdminStoreAd
     const sessionIds = (await this.redisCommand<string[]>(['SMEMBERS', this.userSessionsIndexKey(userId)])) || [];
     if (!Array.isArray(sessionIds) || sessionIds.length === 0) return 0;
 
+    const targetIds = sessionIds.filter((sid) => sid !== currentSessionId);
+    if (targetIds.length === 0) return 0;
+
+    const rawSessions = await this.redisPipeline<string | null>(
+      targetIds.map((sid) => ['GET', this.userSessionKey(sid)])
+    );
+
+    const updateCommands: unknown[][] = [];
     let revokedCount = 0;
-    for (const sid of sessionIds) {
-      if (sid === currentSessionId) continue;
-      const ok = await this.revokeUserSession(userId, sid);
-      if (ok) revokedCount++;
+    const now = Date.now();
+
+    for (let i = 0; i < targetIds.length; i++) {
+      const sid = targetIds[i];
+      const raw = rawSessions[i];
+      if (!raw) continue;
+      try {
+        const parsed: UserSessionRecord = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (parsed.userId !== userId) continue;
+        parsed.isRevoked = true;
+        const remainingMs = parsed.expiresAt - now;
+        const ttl = Math.max(60, Math.ceil(remainingMs / 1000));
+        updateCommands.push(['SET', this.userSessionKey(sid), JSON.stringify(parsed), 'EX', ttl]);
+        updateCommands.push(['DEL', this.userSessionTokenKey(parsed.tokenHash)]);
+        revokedCount++;
+      } catch {}
+    }
+
+    if (updateCommands.length > 0) {
+      await this.redisPipeline(updateCommands);
     }
     return revokedCount;
   }
@@ -1109,10 +1133,32 @@ export class DistributedAccountAdminStoreAdapter implements IAccountAdminStoreAd
     const sessionIds = (await this.redisCommand<string[]>(['SMEMBERS', this.userSessionsIndexKey(userId)])) || [];
     if (!Array.isArray(sessionIds) || sessionIds.length === 0) return 0;
 
+    const rawSessions = await this.redisPipeline<string | null>(
+      sessionIds.map((sid) => ['GET', this.userSessionKey(sid)])
+    );
+
+    const updateCommands: unknown[][] = [];
     let revokedCount = 0;
-    for (const sid of sessionIds) {
-      const ok = await this.revokeUserSession(userId, sid);
-      if (ok) revokedCount++;
+    const now = Date.now();
+
+    for (let i = 0; i < sessionIds.length; i++) {
+      const sid = sessionIds[i];
+      const raw = rawSessions[i];
+      if (!raw) continue;
+      try {
+        const parsed: UserSessionRecord = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (parsed.userId !== userId) continue;
+        parsed.isRevoked = true;
+        const remainingMs = parsed.expiresAt - now;
+        const ttl = Math.max(60, Math.ceil(remainingMs / 1000));
+        updateCommands.push(['SET', this.userSessionKey(sid), JSON.stringify(parsed), 'EX', ttl]);
+        updateCommands.push(['DEL', this.userSessionTokenKey(parsed.tokenHash)]);
+        revokedCount++;
+      } catch {}
+    }
+
+    if (updateCommands.length > 0) {
+      await this.redisPipeline(updateCommands);
     }
     return revokedCount;
   }

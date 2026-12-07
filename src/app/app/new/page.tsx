@@ -17,7 +17,7 @@ import {
   QrCode as QrCodeIcon
 } from 'lucide-react';
 import { QrCode } from '@/components/ui/QrCode';
-import { getStoredUser, saveUserSession, setEphemeralPassTransit, EnclaveUser } from '@/lib/authStore';
+import { getStoredUser, saveUserSession, setEphemeralPassTransit, ensureFreshAuthToken, EnclaveUser } from '@/lib/authStore';
 import {
   generateDicewarePassphrase,
   deriveRoomKeys,
@@ -67,6 +67,10 @@ export default function CreateEnclavePage() {
       return;
     }
     setUser(sessionUser);
+    router.prefetch('/app');
+    if (sessionUser && !sessionUser.isGuest && sessionUser.provider !== 'legacy') {
+      void ensureFreshAuthToken(false);
+    }
 
     setCustomPass(generateDicewarePassphrase());
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
@@ -239,15 +243,14 @@ export default function CreateEnclavePage() {
 
       setEphemeralPassTransit(roomId, activePassphrase);
 
-      // 4. Derive cryptographic keys via Argon2id (KWK + Relay Auth Key)
-      const keyBundle = await deriveRoomKeys(activePassphrase);
+      // 4. Derive cryptographic keys via Argon2id (KWK + Relay Auth Key) concurrently with auth token check
+      const [keyBundle, idToken] = await Promise.all([
+        deriveRoomKeys(activePassphrase),
+        ensureFreshAuthToken(false)
+      ]);
 
       // 5. Generate 256-bit CSPRNG Room Master Secret and wrap with KWK
       const { wrappedBundle } = await createAndWrapRoomSecret(keyBundle.keyWrappingKey);
-
-      // Get Firebase ID token if user is authenticated with Firebase
-      const { getFirebaseIdToken } = await import('@/lib/firebaseClient');
-      const idToken = await getFirebaseIdToken();
 
       const reqHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
       if (idToken) {

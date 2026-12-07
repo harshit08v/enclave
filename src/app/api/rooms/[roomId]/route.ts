@@ -17,16 +17,18 @@ export async function GET(
     const { roomId } = await params;
     const ip = getTrustedClientIp(request);
 
-    // Rate limit check for room query brute-force prevention
-    const rateCheck = await checkRateLimitAsync(`query_${ip}_${roomId}`);
+    // Run rate limit check and read-only room lookup concurrently
+    const [rateCheck, room] = await Promise.all([
+      checkRateLimitAsync(`query_${ip}_${roomId}`),
+      getServerRoomAsync(roomId)
+    ]);
+
     if (!rateCheck.allowed) {
       return NextResponse.json(
         { error: 'Too many verification attempts. Chamber temporarily locked.', retryAfter: rateCheck.retryAfter },
         { status: 429 }
       );
     }
-
-    const room = await getServerRoomAsync(roomId);
 
     if (!room) {
       await recordFailedAttemptAsync(`query_${ip}_${roomId}`);

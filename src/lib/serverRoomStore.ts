@@ -166,13 +166,14 @@ export async function verifyRoomAuthDetailedAsync(
   roomId: string,
   providedAuth?: string | null,
   method?: string,
-  path?: string
+  path?: string,
+  preloadedRecord?: ServerRoomRecord | null
 ): Promise<{ valid: boolean; participantId?: string; error?: string }> {
   if (!providedAuth || typeof providedAuth !== 'string') {
     return { valid: false, error: 'Missing authorization' };
   }
   const adapter = getRoomStoreAdapter();
-  const record = await adapter.getRoom(roomId);
+  const record = preloadedRecord !== undefined ? preloadedRecord : await adapter.getRoom(roomId);
   if (!record || record.meta.state === 'DESTROYING' || record.meta.state === 'DESTROYED') {
     return { valid: false, error: 'Room expired or destroyed' };
   }
@@ -214,9 +215,10 @@ export async function verifyRoomAuthAsync(
   roomId: string,
   providedAuth?: string | null,
   method?: string,
-  path?: string
+  path?: string,
+  preloadedRecord?: ServerRoomRecord | null
 ): Promise<boolean> {
-  const result = await verifyRoomAuthDetailedAsync(roomId, providedAuth, method, path);
+  const result = await verifyRoomAuthDetailedAsync(roomId, providedAuth, method, path, preloadedRecord);
   return result.valid;
 }
 

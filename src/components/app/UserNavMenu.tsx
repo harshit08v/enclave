@@ -28,6 +28,7 @@ export default function UserNavMenu({ user }: UserNavMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    router.prefetch('/app/profile');
     const handleClickOutside = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -35,7 +36,7 @@ export default function UserNavMenu({ user }: UserNavMenuProps) {
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
-  }, []);
+  }, [router]);
 
   const handleSignOut = async () => {
     setOpen(false);
